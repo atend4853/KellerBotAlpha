@@ -1,0 +1,25 @@
+# Окружение
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Секреты
+.env
+
+# База данных
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+
+# Тесты
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/

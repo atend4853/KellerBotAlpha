@@ -1,0 +1,6 @@
+# Зависимости проекта (проверено на Python 3.14.3)
+aiogram==3.34.0
+SQLAlchemy[asyncio]==2.1.9
+aiosqlite==0.22.1
+python-dotenv==1.2.4
+tzdata>=2024.1
