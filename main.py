@@ -17,7 +17,7 @@ from bot.database.base import close_db, init_db
 from bot.handlers import (
     admin_router,
     commands_router,
-    exchange_router,
+    lifecycle_router,
     menu_router,
     messages_router,
     reactions_router,
@@ -26,13 +26,14 @@ from bot.handlers import (
     thanks_router,
 )
 from bot.middlewares import DbSessionMiddleware
-from bot.services.reports import norm_report_loop
+from bot.services.lifecycle import activity_check_loop
 
 BOT_COMMANDS = [
     BotCommand(command="start", description="✨ Меню и регистрация"),
     BotCommand(command="profile", description="👤 Профиль: SP, CP, статусы"),
-    BotCommand(command="stats", description="📊 Статистика и прогресс норм"),
-    BotCommand(command="exchange", description="💱 Обмен SP ↔ CP"),
+    BotCommand(command="stats", description="📊 Статистика и активность 14д"),
+    BotCommand(command="appeal", description="📝 Апелляция по активности"),
+    BotCommand(command="freeze", description="❄️ Заморозка на 7–14 дней"),
     BotCommand(command="thanks", description="🙏 Поблагодарить автора (реплай)"),
     BotCommand(command="docs", description="📘 Документация по ролям"),
     BotCommand(command="help", description="🧭 Мини-гайд"),
@@ -40,7 +41,7 @@ BOT_COMMANDS = [
 
 ADMIN_BOT_COMMANDS = [
     *BOT_COMMANDS,
-    BotCommand(command="report", description="📨 Отчёт по нормам сейчас"),
+    BotCommand(command="report", description="📨 Отчёт по активности 14д"),
     BotCommand(command="users", description="👥 Список участников"),
     BotCommand(command="status", description="🔎 Статус/поиск участника"),
     BotCommand(command="settings", description="⚙️ Правила (просмотр)"),
@@ -52,6 +53,7 @@ ADMIN_BOT_COMMANDS = [
     BotCommand(command="unwarn", description="➖ Снять варн"),
     BotCommand(command="setwarns", description="🎚 Точное число варнов"),
     BotCommand(command="clearwarns", description="🧹 Снять все варны"),
+    BotCommand(command="forgive", description="✅ Снять предупреждение по активности"),
     BotCommand(command="kick", description="🚫 Удалить из группы"),
     BotCommand(command="ban", description="🔒 Запретить возврат"),
     BotCommand(command="adduser", description="➕ Добавить участника в БД"),
@@ -61,20 +63,13 @@ ADMIN_BOT_COMMANDS = [
 OWNER_BOT_COMMANDS = [
     *ADMIN_BOT_COMMANDS,
     BotCommand(command="backup", description="💾 Резервная копия базы"),
-    BotCommand(command="setnorm", description="🎯 Норма CP/SP"),
-    BotCommand(command="setperiod", description="🗓 Период нормы"),
-    BotCommand(command="setbalance", description="⚖️ Порог баланса CP/SP"),
     BotCommand(command="setactivity", description="📈 Порог активности 14д"),
-    BotCommand(command="setautoconvert", description="💱 Автоконвертация излишков"),
-    BotCommand(command="setstrict", description="🚦 Строгий контроль"),
     BotCommand(command="setimmunity", description="🛡 Срок защиты новичка"),
     BotCommand(command="renewimmunity", description="♻️ Продлить защиту участнику"),
     BotCommand(command="setcooldown", description="⏱ Кулдаун сообщений"),
     BotCommand(command="setminchars", description="✍️ Минимум символов"),
     BotCommand(command="setcap", description="📈 Дневные потолки CP"),
     BotCommand(command="setpair", description="🤝 Лимиты реакций и /thanks"),
-    BotCommand(command="setreport", description="🗓 Интервал отчётов"),
-    BotCommand(command="setreporttime", description="🕛 Время отчёта"),
     BotCommand(command="resetsettings", description="↩️ Сбросить правила"),
     BotCommand(command="freeze", description="❄️ Заморозка участника"),
     BotCommand(command="unfreeze", description="☀️ Снять заморозку"),
@@ -146,14 +141,16 @@ async def main() -> None:
     dp.include_router(start_router)
     dp.include_router(commands_router)
     dp.include_router(admin_router)
+    dp.include_router(lifecycle_router)
     dp.include_router(sp_router)
     dp.include_router(thanks_router)
     dp.include_router(reactions_router)
-    dp.include_router(exchange_router)
     dp.include_router(menu_router)
     dp.include_router(messages_router)
 
-    report_task = asyncio.create_task(norm_report_loop(bot), name="norm-report")
+    activity_task = asyncio.create_task(
+        activity_check_loop(bot), name="activity-check"
+    )
 
     try:
         await setup_bot_commands(bot)
@@ -162,9 +159,9 @@ async def main() -> None:
         logger.info("Бот запущен, слушаю Telegram...")
         await dp.start_polling(bot)
     finally:
-        report_task.cancel()
+        activity_task.cancel()
         with suppress(asyncio.CancelledError):
-            await report_task
+            await activity_task
         await bot.session.close()
         await close_db()
         logger.info("Бот остановлен, соединения закрыты")

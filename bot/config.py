@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from datetime import time
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -79,22 +78,6 @@ def _env_float(name: str, default: float, *, minimum: float = 0.0) -> float:
     return value
 
 
-def _env_bool(name: str, default: bool) -> bool:
-    """Флаг из .env: on/off, 1/0, true/false, да/нет."""
-    raw = os.getenv(name)
-    if raw is None or not raw.strip():
-        return default
-    return raw.strip().lower() in {"1", "on", "true", "yes", "да", "вкл"}
-
-
-def _parse_time(raw: str) -> time:
-    try:
-        hours, minutes = raw.strip().split(":")
-        return time(int(hours), int(minutes))
-    except (ValueError, AttributeError) as exc:
-        raise ValueError(f"REPORT_TIME должен быть в формате HH:MM, получено: {raw!r}") from exc
-
-
 @dataclass(frozen=True, slots=True)
 class Settings:
     bot_token: str
@@ -105,14 +88,8 @@ class Settings:
     db_url: str
     timezone: str
     newbie_immunity_days: int
-    cp_norm_per_period: float
-    sp_norm_per_period: float
-    balance_threshold: float
     activity_t: float
-    auto_convert: bool
     warn_lifetime_days: int
-    report_interval_days: int
-    report_time: time
 
 
 def load_settings() -> Settings:
@@ -130,15 +107,9 @@ def load_settings() -> Settings:
         science_chat_id=_env_optional_int("SCIENCE_CHAT_ID"),
         db_url=_normalize_db_url(os.getenv("DB_URL", DEFAULT_DB_URL).strip()),
         timezone=os.getenv("TIMEZONE", "Europe/Moscow").strip(),
-        newbie_immunity_days=_env_int("NEWBIE_IMMUNITY_DAYS", 7),
-        cp_norm_per_period=_env_float("CP_NORM_PER_PERIOD", 30.0),
-        sp_norm_per_period=_env_float("SP_NORM_PER_PERIOD", 10.0),
-        balance_threshold=_env_float("BALANCE_THRESHOLD", 1.5, minimum=0.1),
-        activity_t=_env_float("ACTIVITY_T", 25.0),
-        auto_convert=_env_bool("AUTO_CONVERT", True),
+        newbie_immunity_days=_env_int("NEWBIE_IMMUNITY_DAYS", 14),
+        activity_t=_env_float("ACTIVITY_T", 0.0),
         warn_lifetime_days=_env_int("WARN_LIFETIME_DAYS", 14),
-        report_interval_days=_env_int("REPORT_INTERVAL_DAYS", 5),
-        report_time=_parse_time(os.getenv("REPORT_TIME", "12:00")),
     )
 
 

@@ -36,14 +36,24 @@ from bot.services.audit import (
     count_operations,
     list_operations,
 )
-from bot.services.economy import (
-    balance_ratio,
-    get_window_totals,
-    get_window_totals_map,
-)
 from bot.services.grants import grant_points, parse_amount
-from bot.services.periods import current_window
-from bot.services.reports import MAX_MESSAGE_LENGTH, build_norm_report, collect_period_report
+from bot.services.lifecycle import (
+    ADAPTATION_DAYS,
+    FREEZE_COOLDOWN_DAYS,
+    FREEZE_MAX_DAYS,
+    FREEZE_MIN_DAYS,
+    WARNING_DAYS,
+    activity_status_lines,
+    collect_activity_overview,
+    freeze_user,
+    forgive_user,
+    protection_reason,
+    unfreeze_user,
+)
+from bot.services.reports import (
+    MAX_MESSAGE_LENGTH,
+    build_activity_report,
+)
 from bot.services.rules import Rules, get_rules, reset_rules, update_rule, validate_rule_value
 from bot.services.backup import MAX_BACKUP_BYTES, create_backup
 from bot.services.timeutils import to_local
@@ -55,6 +65,7 @@ from bot.services.warns import (
     active_warn_map,
     add_warn,
     clear_warns,
+    exclusion_candidates,
     revoke_warn,
     set_warns,
     sync_warn_count,
@@ -64,7 +75,7 @@ from bot.keyboards import (
     settings_menu,
     user_actions,
 )
-from bot.ui import DIVIDER, balance_status, bar, field, hint, num, user_label
+from bot.ui import DIVIDER, bar, field, hint, num, ratio_indicator, user_label
 
 router = Router(name="admin")
 logger = logging.getLogger(__name__)
@@ -85,24 +96,17 @@ class AuditState(StatesGroup):
 
 
 SETTING_PROMPTS: dict[str, tuple[str, str]] = {
-    "rule_cp_norm": ("🎯 Норма CP", "Введи число, например 30"),
-    "rule_sp_norm": ("🧪 Норма SP", "Введи число, например 10"),
-    "rule_balance_threshold": (
-        "⚖️ Порог баланса",
-        "Введи число, например 1.5 (это 150%)",
-    ),
     "rule_activity_t": (
         "📈 Порог активности T",
-        "Введи число, например 25. Значение 0 — авто по медиане",
+        "Введи число, например 7. Значение 0 — авто по медиане",
     ),
-    "rule_norm_days": ("🗓 Период нормы", "Введи целое число дней, например 5"),
-    "rule_immunity_days": ("🛡 Иммунитет", "Введи целое число дней, например 7"),
+    "rule_immunity_days": ("🛡 Иммунитет", "Введи целое число дней, например 14"),
     "rule_cooldown_seconds": ("⏱ Кулдаун", "Введи секунды, например 90"),
     "rule_min_message_chars": ("✍️ Минимум символов", "Введи целое число, например 25"),
     "rule_text_daily_cap": ("📈 Потолок текста", "Введи CP в сутки, например 13"),
     "rule_social_daily_cap": ("🤝 Потолок соцбонусов", "Введи CP в сутки, например 3"),
-    "rule_report_interval_days": ("🗓 Интервал отчёта", "Введи целое число дней, например 5"),
-    "rule_report_time": ("🕛 Время отчёта", "Введи время в формате ЧЧ:ММ, например 12:30"),
+    "rule_reaction_pair_cap": ("🧠 Реакции от пары", "Введи CP в сутки, например 1"),
+    "rule_thanks_pair_max": ("🙏 /thanks от пары", "Введи число раз в сутки, например 2"),
 }
 
 
@@ -273,8 +277,8 @@ async def _send_or_edit(
 
 @router.message(Command("report"), IsAdmin())
 async def cmd_report(message: Message, session: AsyncSession) -> None:
-    """Принудительно присылает отчёт по нормам запросившему админу."""
-    chunks = await build_norm_report(session)
+    """Ручной отчёт по активности 14д запросившему админу."""
+    chunks = await build_activity_report(session)
     for chunk in chunks:
         await message.answer(chunk)
 
@@ -304,10 +308,7 @@ def _format_user(
     user: User,
     now: datetime,
     rules: Rules,
-    cp: float,
-    sp: float,
     activity_t: float,
-    ratio: float,
 ) -> str:
     lines = [
         f"<b>{index}. {user_label(user.full_name, user.username)}</b> "
@@ -316,8 +317,7 @@ def _format_user(
         f"🧪 SP {num(user.sp_earned)} (кошелёк {num(user.sp_balance)})",
         f"   📈 Активность 14д {num(user.active_score_14d)}/{num(activity_t)} · "
         f"статей {user.articles_count}, отрывков {user.excerpts_count}",
-        f"   ⚖️ Баланс {ratio * 100:.0f}% · "
-        f"{balance_status(ratio, rules.balance_threshold)}",
+        f"   ⚖️ {ratio_indicator(user.cp_earned, user.sp_earned)}",
     ]
 
     statuses: list[str] = []
@@ -336,13 +336,26 @@ def _format_user(
         statuses.append(
             f"🛡 иммунитет до {to_local(user.immunity_until, settings.timezone):%d.%m}"
         )
+    if user.activity_grace_until and user.activity_grace_until > now:
+        statuses.append(
+            f"🌱 адаптация до {to_local(user.activity_grace_until, settings.timezone):%d.%m}"
+        )
     warns = int(user.warn_count or 0)
     if warns > 0:
         statuses.append(f"⚠️ варнов {warns}")
     if warns > WARN_LIMIT:
-        statuses.append("🚨 на исключение")
-    if user.active_score_14d < activity_t:
-        statuses.append("📉 низкая активность")
+        statuses.append("🚨 на исключение по варнам")
+    reason = protection_reason(user, now=now, rules=rules)
+    if reason == "admin":
+        statuses.append("🛡 без проверки активности")
+    elif user.active_score_14d + 1e-9 < activity_t:
+        statuses.append("📉 ниже порога")
+    statuses += activity_status_lines(
+        user,
+        score=user.active_score_14d,
+        threshold=activity_t,
+        now=now,
+    )
     if statuses:
         lines.append("   " + " · ".join(statuses))
 
@@ -381,29 +394,20 @@ async def build_users_page(
 
     now = utcnow()
     _, activity_t = await activity_threshold(session, now=now, rules=rules)
-    window = await current_window(
-        session, now=now, interval=rules.norm_days, tz_name=settings.timezone
-    )
-    totals = await get_window_totals_map(session, window.start, window.end)
     scores = await score_map(session, now=now)
     warns = await active_warn_map(session, now=now)
     blocks: list[str] = []
     rows: list[list[InlineKeyboardButton]] = []
     for offset, user in enumerate(users):
-        cp, sp = totals.get(user.id, (0.0, 0.0))
         user.active_score_14d = scores.get(user.id, 0.0)
         user.warn_count = warns.get(user.id, 0)
-        ratio = balance_ratio(cp, sp, rules.cp_norm, rules.sp_norm)
         blocks.append(
             _format_user(
                 page * page_size + offset + 1,
                 user,
                 now,
                 rules,
-                cp,
-                sp,
                 activity_t,
-                ratio,
             )
         )
         label = f"{page * page_size + offset + 1}. {user.full_name[:18]}"
@@ -626,11 +630,6 @@ async def build_status_card(
 ) -> tuple[str, InlineKeyboardMarkup | None]:
     rules = rules or await get_rules(session)
     now = utcnow()
-    window = await current_window(
-        session, now=now, interval=rules.norm_days, tz_name=settings.timezone
-    )
-    cp, sp = await get_window_totals(session, target, window.start, window.end)
-    ratio = balance_ratio(cp, sp, rules.cp_norm, rules.sp_norm)
     await sync_warn_count(session, target, now=now)
     score = await recompute_active_score(session, target, now=now)
     _, activity_t = await activity_threshold(session, now=now, rules=rules)
@@ -655,16 +654,8 @@ async def build_status_card(
             f"статей {target.articles_count}, отрывков {target.excerpts_count}",
         ),
         field("📈", "Активность 14д", f"{num(score)} / порог {num(activity_t)}"),
-        "",
-        f"<b>Норма за {rules.norm_days} дн. ({window.label})</b>",
-        f"💬 CP {bar(cp, rules.cp_norm)} {num(cp)}/{num(rules.cp_norm)}",
-        f"🧪 SP {bar(sp, rules.sp_norm)} {num(sp)}/{num(rules.sp_norm)}",
-        field(
-            "⚖️",
-            "Баланс",
-            f"{ratio * 100:.0f}% / порог {rules.balance_threshold * 100:g}%",
-        ),
-        field("🚦", "Статус", balance_status(ratio, rules.balance_threshold)),
+        f"   {bar(score, activity_t)}",
+        f"⚖️ {ratio_indicator(target.cp_earned, target.sp_earned)}",
     ]
 
     statuses: list[str] = []
@@ -683,13 +674,26 @@ async def build_status_card(
         statuses.append(
             f"🛡 иммунитет до {to_local(target.immunity_until, settings.timezone):%d.%m.%Y}"
         )
+    if target.activity_grace_until and target.activity_grace_until > now:
+        statuses.append(
+            f"🌱 адаптация до {to_local(target.activity_grace_until, settings.timezone):%d.%m.%Y}"
+        )
     warns = int(target.warn_count or 0)
     if warns > 0:
         statuses.append(f"⚠️ варнов: {warns}")
     if warns > WARN_LIMIT:
-        statuses.append("🚨 кандидат на исключение")
-    if score < activity_t:
-        statuses.append("📉 низкая активность 14д")
+        statuses.append("🚨 кандидат на исключение по варнам")
+    reason = protection_reason(target, now=now, rules=rules)
+    if reason == "admin":
+        statuses.append("🛡 проверка активности не применяется")
+    elif score + 1e-9 < activity_t:
+        statuses.append("📉 ниже порога активности")
+    statuses += activity_status_lines(
+        target,
+        score=score,
+        threshold=activity_t,
+        now=now,
+    )
     if statuses:
         lines += ["", "<b>Метки</b>", *[f"• {item}" for item in statuses]]
 
@@ -751,27 +755,19 @@ def _settings_text(rules: Rules) -> str:
         [
             "🔐 <b>Правила сообщества</b>",
             DIVIDER,
-            "<b>Нормы и баланс</b>",
-            field("🎯", "CP за период", f"{num(rules.cp_norm)} за {rules.norm_days} дн."),
-            field("🧪", "SP за период", f"{num(rules.sp_norm)} за {rules.norm_days} дн."),
-            field(
-                "⚖️",
-                "Порог баланса",
-                f"{rules.balance_threshold * 100:g}% (CP_ratio + SP_ratio)",
-            ),
+            "<b>Норма участия</b>",
             field("📈", "Активность 14д", activity),
+            "Единственная норма: Active_Score_14d. Периодных норм CP/SP нет.",
+            "",
+            "<b>Жизненный цикл</b>",
+            field("🛡", "Иммунитет новичка", f"{rules.immunity_days} дн."),
+            field("📉", "Предупреждение", f"{WARNING_DAYS} дней на восстановление"),
             field(
-                "💱",
-                "Автоконвертация",
-                "включена" if rules.auto_convert else "выключена",
+                "❄️",
+                "Заморозка",
+                f"{FREEZE_MIN_DAYS}–{FREEZE_MAX_DAYS} дн., 1 раз в {FREEZE_COOLDOWN_DAYS} дн.",
             ),
-            field("🚦", "Контроль", "строгий" if rules.strict_norms else "справочный"),
-            "",
-            "<b>Обмен валют</b>",
-            "Курс: 1 SP = 3 CP. Меняется только кошелёк, не «заработано» и не нормы.",
-            "",
-            "<b>Защита новичка</b>",
-            field("🛡", "Срок", f"{rules.immunity_days} дн."),
+            field("🌱", "Адаптация после заморозки", f"{ADAPTATION_DAYS} дн."),
             "",
             "<b>Варны</b>",
             field("⚠️", "Кандидат на исключение", f"больше {WARN_LIMIT} активных"),
@@ -787,18 +783,12 @@ def _settings_text(rules: Rules) -> str:
             field("🧠", "Реакции от пары", f"{num(rules.reaction_pair_cap)} CP/сутки"),
             field("🙏", "Благодарности от пары", f"{rules.thanks_pair_max} раз/сутки"),
             "",
-            "<b>Отчёты</b>",
-            field("🗓", "Интервал", f"{rules.report_interval_days} дн. (фиксированные окна)"),
-            field("🕛", "Время", rules.report_time.strftime("%H:%M")),
-            "",
             "<b>Команды системного админа</b>",
-            "/setnorm cp 30 · /setnorm sp 10 · /setperiod 5 · /setstrict on",
-            "/setbalance 1.5 · /setactivity 25 · /setautoconvert on|off",
-            "/setimmunity 7 · /renewimmunity @user [дни]",
+            "/setactivity 7 · /setimmunity 14 · /renewimmunity @user [дни]",
             "/setcooldown 90 · /setminchars 25",
             "/setcap text 13 · /setcap social 3",
             "/setpair reaction 1 · /setpair thanks 2",
-            "/setreport 5 · /setreporttime 12:30 · /resetsettings",
+            "/freeze @user [дни] · /unfreeze @user · /forgive @user · /resetsettings",
             "",
             hint("Все изменения вступают в силу сразу, перезапуск не нужен."),
         ]
@@ -929,36 +919,6 @@ async def _set_rule(
     await target.reply(text)
 
 
-@router.message(Command("setnorm"), IsOwner())
-async def cmd_setnorm(message: Message, session: AsyncSession) -> None:
-    args = _args(message)
-    if len(args) != 2 or args[0].lower() not in {"cp", "sp"}:
-        await _bad(message, "Формат команды", "/setnorm cp 30 или /setnorm sp 10")
-        return
-    key = "rule_cp_norm" if args[0].lower() == "cp" else "rule_sp_norm"
-    await _set_rule(message, session, key, args[1], f"Норма {args[0].upper()}")
-
-
-@router.message(Command("setperiod"), IsOwner())
-async def cmd_setperiod(message: Message, session: AsyncSession) -> None:
-    args = _args(message)
-    if len(args) != 1:
-        await _bad(message, "Формат команды", "/setperiod 5")
-        return
-    await _set_rule(message, session, "rule_norm_days", args[0], "Период нормы")
-
-
-@router.message(Command("setbalance"), IsOwner())
-async def cmd_setbalance(message: Message, session: AsyncSession) -> None:
-    args = _args(message)
-    if len(args) != 1:
-        await _bad(message, "Формат команды", "/setbalance 1.5")
-        return
-    await _set_rule(
-        message, session, "rule_balance_threshold", args[0], "Порог баланса"
-    )
-
-
 @router.message(Command("setactivity"), IsOwner())
 async def cmd_setactivity(message: Message, session: AsyncSession) -> None:
     args = _args(message)
@@ -966,7 +926,7 @@ async def cmd_setactivity(message: Message, session: AsyncSession) -> None:
         await _bad(
             message,
             "Формат команды",
-            "/setactivity 25 — порог 14 дней, 0 — авто по медиане",
+            "/setactivity 7 — порог активности 14 дней, 0 — авто по медиане",
         )
         return
     await _set_rule(
@@ -974,31 +934,11 @@ async def cmd_setactivity(message: Message, session: AsyncSession) -> None:
     )
 
 
-@router.message(Command("setautoconvert"), IsOwner())
-async def cmd_setautoconvert(message: Message, session: AsyncSession) -> None:
-    args = _args(message)
-    if len(args) != 1:
-        await _bad(message, "Формат команды", "/setautoconvert on или /setautoconvert off")
-        return
-    await _set_rule(
-        message, session, "rule_auto_convert", args[0], "Автоконвертация"
-    )
-
-
-@router.message(Command("setstrict"), IsOwner())
-async def cmd_setstrict(message: Message, session: AsyncSession) -> None:
-    args = _args(message)
-    if len(args) != 1:
-        await _bad(message, "Формат команды", "/setstrict on или /setstrict off")
-        return
-    await _set_rule(message, session, "rule_strict_norms", args[0], "Контроль нормы")
-
-
 @router.message(Command("setimmunity"), IsOwner())
 async def cmd_setimmunity(message: Message, session: AsyncSession) -> None:
     args = _args(message)
     if len(args) != 1:
-        await _bad(message, "Формат команды", "/setimmunity 7")
+        await _bad(message, "Формат команды", "/setimmunity 14")
         return
     await _set_rule(message, session, "rule_immunity_days", args[0], "Защита новичка")
 
@@ -1038,7 +978,7 @@ async def cmd_renewimmunity(message: Message, session: AsyncSession) -> None:
         message,
         f"Защита обновлена: {days} дн.",
         user_label(target.full_name, target.username),
-        hint("Участник снова не попадает в отчёты по нормам на этот срок."),
+        hint("Участник снова не проверяется по активности на этот срок."),
     )
 
 
@@ -1086,26 +1026,6 @@ async def cmd_setpair(message: Message, session: AsyncSession) -> None:
     await _set_rule(
         message, session, keys[args[0].lower()], args[1], f"Пара: {args[0]}"
     )
-
-
-@router.message(Command("setreport"), IsOwner())
-async def cmd_setreport(message: Message, session: AsyncSession) -> None:
-    args = _args(message)
-    if len(args) != 1:
-        await _bad(message, "Формат команды", "/setreport 5")
-        return
-    await _set_rule(
-        message, session, "rule_report_interval_days", args[0], "Интервал отчётов"
-    )
-
-
-@router.message(Command("setreporttime"), IsOwner())
-async def cmd_setreporttime(message: Message, session: AsyncSession) -> None:
-    args = _args(message)
-    if len(args) != 1:
-        await _bad(message, "Формат команды", "/setreporttime 12:30")
-        return
-    await _set_rule(message, session, "rule_report_time", args[0], "Время отчёта")
 
 
 @router.message(Command("resetsettings"), IsOwner())
@@ -1351,52 +1271,66 @@ async def cmd_ban(message: Message, session: AsyncSession) -> None:
 
 
 async def build_exclusions_view(session: AsyncSession) -> tuple[str, InlineKeyboardMarkup | None]:
-    report = await collect_period_report(session)
+    overview = await collect_activity_overview(session)
+    warn_candidates = await exclusion_candidates(session)
 
     lines = [
         "🚨 <b>Кандидаты на исключение</b>",
         DIVIDER,
-        f"🗓 Период: <b>{report.window.label}</b>",
         (
-            f"🎯 Баланс ≥ {report.rules.balance_threshold * 100:g}% · "
-            f"активность 14д ≥ {num(report.activity_t)}"
+            f"🎯 Активность 14д · порог <b>{num(overview.threshold)}</b> · "
+            f"в расчёте N <b>{overview.n}</b>"
         ),
         "",
-        f"🔴 Кандидатов: <b>{len(report.candidates)}</b>",
+        f"🔴 По активности: <b>{len(overview.candidates)}</b>",
+        f"⚠️ По варнам: <b>{len(warn_candidates)}</b>",
     ]
     rows: list[list[InlineKeyboardButton]] = []
-    if report.candidates:
-        for entry in report.candidates[:12]:
-            reasons = "; ".join(entry.reasons) or "причина не указана"
-            lines.append(
-                f"• {user_label(entry.user.full_name, entry.user.username)} — "
-                f"баланс {entry.ratio * 100:.0f}%, акт. {num(entry.score)}\n"
-                f"   ↳ {escape(reasons)}"
-            )
-            rows.append(
-                [
-                    InlineKeyboardButton(
-                        text=f"🔎 {entry.user.full_name[:20]}",
-                        callback_data=f"usr:status:{entry.user.tg_id}",
-                    )
-                ]
-            )
-    else:
-        lines.append("• Сейчас чисто.")
 
-    if report.risk:
-        lines += ["", f"🟠 В зоне риска: <b>{len(report.risk)}</b>"]
-        for entry in report.risk[:8]:
+    def _add_user_row(user: User, icon: str) -> None:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=f"{icon} {user.full_name[:20]}",
+                    callback_data=f"usr:status:{user.tg_id}",
+                )
+            ]
+        )
+
+    if overview.candidates:
+        for entry in overview.candidates[:12]:
             lines.append(
                 f"• {user_label(entry.user.full_name, entry.user.username)} — "
-                f"баланс {entry.ratio * 100:.0f}%"
+                f"акт. <b>{num(entry.score)}</b> · "
+                f"{ratio_indicator(entry.user.cp_earned, entry.user.sp_earned)}"
             )
+            _add_user_row(entry.user, "🔴")
+    else:
+        lines.append("• По активности сейчас чисто.")
+
+    if overview.appealed:
+        lines += ["", f"📝 <b>Апелляции на рассмотрении</b> ({len(overview.appealed)})"]
+        for entry in overview.appealed[:8]:
+            lines.append(
+                f"• {user_label(entry.user.full_name, entry.user.username)} — "
+                f"акт. <b>{num(entry.score)}</b>"
+            )
+            _add_user_row(entry.user, "📝")
+
+    if warn_candidates:
+        lines += ["", f"⚠️ <b>Больше {WARN_LIMIT} варнов</b>"]
+        for user in warn_candidates[:12]:
+            lines.append(
+                f"• {user_label(user.full_name, user.username)} — "
+                f"варнов <b>{int(user.warn_count or 0)}</b>"
+            )
+            _add_user_row(user, "⚠️")
 
     lines += [
         "",
         hint(
-            "Это рекомендации: варн, кик и бан применяет админ вручную. "
-            "Формальное основание — 2 периода ниже баланса или активность ниже T."
+            "Это рекомендации: бот никого не исключает сам. "
+            "Варн, кик и бан применяет админ вручную; /forgive снимает предупреждение."
         ),
     ]
     rows.append([InlineKeyboardButton(text="🏠 Меню", callback_data="nav:menu")])
@@ -1409,27 +1343,69 @@ async def cmd_exclusions(message: Message, session: AsyncSession) -> None:
     await message.answer(text, reply_markup=markup)
 
 
+@router.message(Command("forgive"), IsAdmin())
+async def cmd_forgive(message: Message, session: AsyncSession) -> None:
+    args = _args(message)
+    target, _ = await _target_and_tail(session, message, args)
+    if target is None:
+        await _bad(message, "Участник не найден", "Укажи @username или ответь на сообщение.")
+        return
+    had = await forgive_user(session, target)
+    await session.commit()
+    if not had:
+        await _done(
+            message,
+            "Снимать нечего",
+            user_label(target.full_name, target.username),
+            hint("У участника нет предупреждения или апелляции по активности."),
+        )
+        return
+    await _done(
+        message,
+        "Предупреждение снято",
+        user_label(target.full_name, target.username),
+        hint(f"Дальше {ADAPTATION_DAYS} дней адаптации без проверки активности."),
+    )
+
+
 @router.message(Command("freeze"), IsOwner())
 async def cmd_freeze(message: Message, session: AsyncSession) -> None:
     args = _args(message)
     target = await _find_user(session, args[0] if args else "", message)
-    if target is None:
+    self_service = (
+        target is None
+        and message.reply_to_message is None
+        and (not args or args[0].lstrip("+-").isdigit())
+    )
+    if target is None and not self_service:
         await _bad(message, "Участник не найден", "Укажи @username или ответь на сообщение.")
         return
-    raw_days = args[1] if len(args) > 1 else "7"
+
+    if self_service:
+        # Владелец тоже участник: без цели /freeze оформляет заморозку себе.
+        target, _ = await get_or_create_user(session, message.from_user)
+        raw_days = args[0] if args else str(FREEZE_MIN_DAYS)
+    else:
+        raw_days = args[1] if len(args) > 1 else str(FREEZE_MIN_DAYS)
+
     try:
-        days = int(validate_rule_value("rule_immunity_days", raw_days))
+        days = int(raw_days)
+        until = await freeze_user(
+            session,
+            target,
+            days=days,
+            by_admin=not self_service,
+        )
     except ValueError as exc:
         await _bad(message, "Неверный срок", str(exc))
         return
-    target.is_frozen = True
-    target.frozen_until = utcnow() + timedelta(days=days)
     await session.commit()
     await _done(
         message,
         f"Заморозка на {days} дн.",
         user_label(target.full_name, target.username),
-        hint("Участник не попадает в отчёты до окончания срока."),
+        field("📅", "До", f"{to_local(until, settings.timezone):%d.%m.%Y}"),
+        hint(f"После выхода — {ADAPTATION_DAYS} дней адаптации без проверки."),
     )
 
 
@@ -1440,10 +1416,18 @@ async def cmd_unfreeze(message: Message, session: AsyncSession) -> None:
     if target is None:
         await _bad(message, "Участник не найден", "Укажи @username или ответь на сообщение.")
         return
-    target.is_frozen = False
-    target.frozen_until = None
+    try:
+        await unfreeze_user(session, target)
+    except ValueError as exc:
+        await _bad(message, "Не удалось снять заморозку", str(exc))
+        return
     await session.commit()
-    await _done(message, "Заморозка снята", user_label(target.full_name, target.username))
+    await _done(
+        message,
+        "Заморозка снята",
+        user_label(target.full_name, target.username),
+        hint(f"Дальше {ADAPTATION_DAYS} дней адаптации без проверки."),
+    )
 
 
 async def _telegram_user_for_add(message: Message, raw: str) -> TgUser | None:

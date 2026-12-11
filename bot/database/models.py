@@ -69,6 +69,17 @@ class User(Base):
     is_frozen: Mapped[bool] = mapped_column(Boolean, default=False)
     frozen_until: Mapped[datetime | None] = mapped_column(DateTime)
     immunity_until: Mapped[datetime | None] = mapped_column(DateTime)
+    activity_grace_until: Mapped[datetime | None] = mapped_column(DateTime)
+
+    # --- Жизненный цикл по активности ---
+    activity_warning_at: Mapped[datetime | None] = mapped_column(DateTime)
+    activity_warning_deadline: Mapped[datetime | None] = mapped_column(DateTime)
+    activity_candidate_at: Mapped[datetime | None] = mapped_column(DateTime)
+    appeal_requested_at: Mapped[datetime | None] = mapped_column(DateTime)
+    appeal_text: Mapped[str | None] = mapped_column(Text)
+    freeze_used_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+    # --- Варны (отдельный ручной инструмент) ---
     warning_started_at: Mapped[datetime | None] = mapped_column(DateTime)
     warn_count: Mapped[int] = mapped_column(Integer, default=0)
     warning_reason: Mapped[str | None] = mapped_column(Text)

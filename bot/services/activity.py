@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from bot.config import is_admin_id, settings
+from bot.config import settings
 from bot.database.models import Operation, OperationKind, User, utcnow
 from bot.services.rules import Rules, get_rules
 from bot.services.timeutils import to_local
@@ -87,6 +87,7 @@ def _eligible_filter(now: datetime):
                 User.frozen_until <= now,
             ),
         ),
+        or_(User.activity_grace_until.is_(None), User.activity_grace_until <= now),
     )
 
 
@@ -122,15 +123,12 @@ async def activity_threshold(
     """Возвращает (N участников без защиты, порог T).
 
     Если в правилах задан `activity_t > 0`, используется он. Значение 0
-    включает старую авто-эвристику по медиане.
+    включает авто-эвристику по медиане. Админы входят в N и медиану.
     """
     now = now or utcnow()
     rules = rules or await get_rules(session)
-    immune_ok, frozen_ok = _eligible_filter(now)
     ids = set(
-        (
-            await session.scalars(select(User.id).where(immune_ok, frozen_ok))
-        ).all()
+        (await session.scalars(select(User.id).where(*_eligible_filter(now)))).all()
     )
     count = len(ids)
     if rules.activity_t > 0:
@@ -144,28 +142,3 @@ async def activity_threshold(
     threshold = max(LOW_T_MIN, min(LOW_T_MAX, med - 5.0))
     return count, round(threshold, 2)
 
-
-async def low_activity_candidates(
-    session: AsyncSession,
-    *,
-    now: datetime | None = None,
-) -> tuple[float, list[tuple[User, float]]]:
-    """Участники с Active_Score_14d ниже порога T; авто-действий нет."""
-    now = now or utcnow()
-    _, threshold = await activity_threshold(session, now=now)
-    immune_ok, frozen_ok = _eligible_filter(now)
-    users = (
-        await session.scalars(select(User).where(immune_ok, frozen_ok).order_by(User.id))
-    ).all()
-
-    candidates: list[tuple[User, float]] = []
-    for user in users:
-        if is_admin_id(user.tg_id):
-            continue
-        score = await recompute_active_score(session, user, now=now)
-        if score < threshold:
-            candidates.append((user, score))
-
-    candidates.sort(key=lambda item: (item[1], item[0].id))
-    await session.commit()
-    return threshold, candidates

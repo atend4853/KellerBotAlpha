@@ -32,7 +32,7 @@ from bot.handlers.commands import (
 )
 from bot.keyboards import cancel_keyboard, confirm_action, docs_menu, main_menu
 from bot.services.grants import grant_points
-from bot.services.reports import build_norm_report
+from bot.services.reports import build_activity_report
 from bot.services.rules import get_rules, reset_rules, update_rule
 from bot.services.warns import add_warn, clear_warns, revoke_warn
 from bot.ui import DIVIDER, hint
@@ -71,8 +71,9 @@ async def on_menu(callback: CallbackQuery, session: AsyncSession, state: FSMCont
         f"{DIVIDER}\n"
         "Выбери действие кнопками ниже. Команды тоже работают.\n\n"
         + hint(
-            f"Норма: CP {rules.cp_norm:g} / SP {rules.sp_norm:g} за {rules.norm_days} дн. "
-            f"Баланс ≥ {rules.balance_threshold * 100:g}%. Обмен: 1 SP = 3 CP."
+            f"Норма участия — активность за 14 дней "
+            f"(порог T: {rules.activity_t:g} или авто по медиане). "
+            "Отчёт по активности — /report у админов."
         )
     )
     await _edit_or_answer(callback, text, main_menu(admin=admin, owner=owner))
@@ -151,7 +152,7 @@ async def on_report(callback: CallbackQuery, session: AsyncSession) -> None:
     if not is_admin_id(callback.from_user.id):
         await _deny(callback)
         return
-    chunks = await build_norm_report(session)
+    chunks = await build_activity_report(session)
     msg = callback.message
     if isinstance(msg, Message):
         for chunk in chunks:
@@ -345,6 +346,25 @@ async def on_clearwarns(callback: CallbackQuery, session: AsyncSession) -> None:
     await callback.answer(f"Снято: {result.before}")
 
 
+@router.callback_query(F.data.startswith("usr:forgive:"))
+async def on_forgive(callback: CallbackQuery, session: AsyncSession) -> None:
+    if not is_admin_id(callback.from_user.id):
+        await _deny(callback)
+        return
+    from bot.services.lifecycle import forgive_user
+
+    tg_id = int((callback.data or "").rsplit(":", 1)[1])
+    target = await session.scalar(select(User).where(User.tg_id == tg_id))
+    if target is None:
+        await callback.answer("Не найдено", show_alert=True)
+        return
+    had = await forgive_user(session, target)
+    await session.commit()
+    text, markup = await build_status_card(session, target, viewer_id=callback.from_user.id)
+    await _edit_or_answer(callback, text, markup)
+    await callback.answer("Предупреждение снято" if had else "Снимать нечего")
+
+
 @router.callback_query(F.data.startswith("usr:grant:"))
 async def on_grant(callback: CallbackQuery, session: AsyncSession) -> None:
     if not is_admin_id(callback.from_user.id):
@@ -411,15 +431,18 @@ async def on_freeze(callback: CallbackQuery, session: AsyncSession) -> None:
     if not is_owner_id(callback.from_user.id):
         await _deny(callback, "Только системный админ")
         return
+    from bot.services.lifecycle import freeze_user
+
     _, _, tg_raw, days_raw = (callback.data or "").split(":")
     target = await session.scalar(select(User).where(User.tg_id == int(tg_raw)))
     if target is None:
         await callback.answer("Не найдено", show_alert=True)
         return
-    from datetime import timedelta
-
-    target.is_frozen = True
-    target.frozen_until = utcnow() + timedelta(days=int(days_raw))
+    try:
+        await freeze_user(session, target, days=int(days_raw), by_admin=True)
+    except ValueError as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
     await session.commit()
     text, markup = await build_status_card(session, target, viewer_id=callback.from_user.id)
     await _edit_or_answer(callback, text, markup)
@@ -431,13 +454,18 @@ async def on_unfreeze(callback: CallbackQuery, session: AsyncSession) -> None:
     if not is_owner_id(callback.from_user.id):
         await _deny(callback, "Только системный админ")
         return
+    from bot.services.lifecycle import unfreeze_user
+
     tg_id = int((callback.data or "").rsplit(":", 1)[1])
     target = await session.scalar(select(User).where(User.tg_id == tg_id))
     if target is None:
         await callback.answer("Не найдено", show_alert=True)
         return
-    target.is_frozen = False
-    target.frozen_until = None
+    try:
+        await unfreeze_user(session, target)
+    except ValueError as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
     await session.commit()
     text, markup = await build_status_card(session, target, viewer_id=callback.from_user.id)
     await _edit_or_answer(callback, text, markup)
@@ -508,28 +536,6 @@ async def on_set_value(message: Message, session: AsyncSession, state: FSMContex
         f"✅ <b>{escape(title)}: {escape(str(value))}</b>\n{DIVIDER}\n" + hint("Правило сохранено и уже действует."),
         reply_markup=(await _settings_view(session, viewer_id=tg.id))[1],
     )
-
-
-@router.callback_query(F.data.in_({"set:toggle:rule_strict_norms", "set:toggle:rule_auto_convert"}))
-async def on_toggle_rule(callback: CallbackQuery, session: AsyncSession) -> None:
-    if not is_owner_id(callback.from_user.id):
-        await _deny(callback, "Только системный админ")
-        return
-    key = (callback.data or "").rsplit(":", 1)[1]
-    rules = await get_rules(session)
-    if key == "rule_strict_norms":
-        current, label = rules.strict_norms, "Строгий режим"
-    elif key == "rule_auto_convert":
-        current, label = rules.auto_convert, "Автоконвертация"
-    else:
-        await callback.answer("Неизвестная настройка", show_alert=True)
-        return
-    value = "off" if current else "on"
-    await update_rule(session, key, value)
-    await session.commit()
-    text, markup = await _settings_view(session, viewer_id=callback.from_user.id)
-    await _edit_or_answer(callback, text, markup)
-    await callback.answer(f"{label}: {value}")
 
 
 @router.callback_query(F.data == "set:reset")

@@ -16,7 +16,8 @@ def main_menu(*, admin: bool, owner: bool) -> InlineKeyboardMarkup:
             InlineKeyboardButton(text="📊 Статистика", callback_data="nav:stats"),
         ),
         _row(
-            InlineKeyboardButton(text="💱 Обмен", callback_data="nav:exchange"),
+            InlineKeyboardButton(text="❄️ Заморозка 7д", callback_data="life:freeze:7"),
+            InlineKeyboardButton(text="📝 Апелляция", callback_data="life:appeal"),
         ),
         _row(
             InlineKeyboardButton(text="🧭 Команды", callback_data="nav:help"),
@@ -59,30 +60,6 @@ def back_to_menu() -> InlineKeyboardMarkup:
     )
 
 
-def exchange_menu() -> InlineKeyboardMarkup:
-    """Быстрые суммы обмена: 1 SP = 3 CP."""
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            _row(
-                InlineKeyboardButton(text="1 SP → 3 CP", callback_data="ex:do:sp:1"),
-                InlineKeyboardButton(text="5 SP → 15 CP", callback_data="ex:do:sp:5"),
-            ),
-            _row(
-                InlineKeyboardButton(text="10 SP → 30 CP", callback_data="ex:do:sp:10"),
-                InlineKeyboardButton(text="3 CP → 1 SP", callback_data="ex:do:cp:3"),
-            ),
-            _row(
-                InlineKeyboardButton(text="15 CP → 5 SP", callback_data="ex:do:cp:15"),
-                InlineKeyboardButton(text="30 CP → 10 SP", callback_data="ex:do:cp:30"),
-            ),
-            _row(
-                InlineKeyboardButton(text="✏️ Своя сумма", callback_data="ex:custom"),
-            ),
-            _row(InlineKeyboardButton(text="🏠 Меню", callback_data="nav:menu")),
-        ]
-    )
-
-
 def docs_menu(*, admin: bool, owner: bool) -> InlineKeyboardMarkup:
     rows = [
         _row(InlineKeyboardButton(text="👥 Для участников", callback_data="docs:users")),
@@ -118,27 +95,27 @@ def user_actions(tg_id: int, *, owner_view: bool) -> InlineKeyboardMarkup:
             InlineKeyboardButton(text="🚫 Kick", callback_data=f"usr:kick:{tg_id}"),
             InlineKeyboardButton(text="🔒 Ban", callback_data=f"usr:ban:{tg_id}"),
         ),
+        _row(
+            InlineKeyboardButton(text="✅ Простить", callback_data=f"usr:forgive:{tg_id}"),
+            InlineKeyboardButton(text="🔄 Обновить", callback_data=f"usr:status:{tg_id}"),
+        ),
     ]
     if owner_view:
         rows.append(
             _row(
                 InlineKeyboardButton(text="❄️ Freeze 7д", callback_data=f"usr:freeze:{tg_id}:7"),
-                InlineKeyboardButton(text="☀️ Unfreeze", callback_data=f"usr:unfreeze:{tg_id}"),
+                InlineKeyboardButton(text="❄️ Freeze 14д", callback_data=f"usr:freeze:{tg_id}:14"),
             )
         )
         rows.append(
             _row(
+                InlineKeyboardButton(text="☀️ Unfreeze", callback_data=f"usr:unfreeze:{tg_id}"),
                 InlineKeyboardButton(
-                    text="🛡 Иммунитет 7д", callback_data=f"usr:renewimmunity:{tg_id}:7"
-                )
+                    text="🛡 Иммунитет 14д", callback_data=f"usr:renewimmunity:{tg_id}:14"
+                ),
             )
         )
-    rows.append(
-        _row(
-            InlineKeyboardButton(text="🔄 Обновить", callback_data=f"usr:status:{tg_id}"),
-            InlineKeyboardButton(text="🏠 Меню", callback_data="nav:menu"),
-        )
-    )
+    rows.append(_row(InlineKeyboardButton(text="🏠 Меню", callback_data="nav:menu")))
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -160,19 +137,8 @@ def settings_menu(*, owner: bool) -> InlineKeyboardMarkup:
     if owner:
         rows += [
             _row(
-                InlineKeyboardButton(text="🎯 CP норма", callback_data="set:prompt:rule_cp_norm"),
-                InlineKeyboardButton(text="🧪 SP норма", callback_data="set:prompt:rule_sp_norm"),
-            ),
-            _row(
-                InlineKeyboardButton(text="🗓 Период", callback_data="set:prompt:rule_norm_days"),
-                InlineKeyboardButton(text="⚖️ Баланс", callback_data="set:prompt:rule_balance_threshold"),
-            ),
-            _row(
                 InlineKeyboardButton(text="📈 Активность T", callback_data="set:prompt:rule_activity_t"),
-                InlineKeyboardButton(text="💱 Автоконверт", callback_data="set:toggle:rule_auto_convert"),
-            ),
-            _row(
-                InlineKeyboardButton(text="🚦 Строгий", callback_data="set:toggle:rule_strict_norms"),
+                InlineKeyboardButton(text="🛡 Иммунитет", callback_data="set:prompt:rule_immunity_days"),
             ),
             _row(
                 InlineKeyboardButton(text="⏱ Кулдаун", callback_data="set:prompt:rule_cooldown_seconds"),
@@ -183,11 +149,10 @@ def settings_menu(*, owner: bool) -> InlineKeyboardMarkup:
                 InlineKeyboardButton(text="🤝 Cap social", callback_data="set:prompt:rule_social_daily_cap"),
             ),
             _row(
-                InlineKeyboardButton(text="🛡 Иммунитет", callback_data="set:prompt:rule_immunity_days"),
-                InlineKeyboardButton(text="🗓 Отчёт дн.", callback_data="set:prompt:rule_report_interval_days"),
+                InlineKeyboardButton(text="🧠 Реакции", callback_data="set:prompt:rule_reaction_pair_cap"),
+                InlineKeyboardButton(text="🙏 /thanks", callback_data="set:prompt:rule_thanks_pair_max"),
             ),
             _row(
-                InlineKeyboardButton(text="🕛 Время отчёта", callback_data="set:prompt:rule_report_time"),
                 InlineKeyboardButton(text="↩️ Сброс", callback_data="set:reset"),
             ),
         ]

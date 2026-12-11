@@ -1,4 +1,4 @@
-"""Служебные команды: /help, /profile, /stats."""
+"""Служебные команды: /help, /docs, /profile, /stats."""
 
 from __future__ import annotations
 
@@ -10,21 +10,28 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from bot.config import is_admin_id, is_owner_id, settings
 from bot.database.models import utcnow
 from bot.keyboards import back_to_menu, docs_menu
-from bot.services.activity import activity_threshold, recompute_active_score
-from bot.services.economy import (
-    balance_ratio,
-    get_today_stats,
-    get_window_totals,
-    message_reward_for,
+from bot.services.activity import ACTIVE_DAYS, activity_threshold, recompute_active_score
+from bot.services.economy import get_today_stats, message_reward_for
+from bot.services.lifecycle import (
+    ADAPTATION_DAYS,
+    FREEZE_COOLDOWN_DAYS,
+    FREEZE_MAX_DAYS,
+    FREEZE_MIN_DAYS,
+    WARNING_DAYS,
+    activity_status_lines,
+    freeze_days_left,
 )
-from bot.services.periods import current_window
 from bot.services.rules import Rules, get_rules
 from bot.services.timeutils import to_local
-from bot.services.warns import WARN_LIFETIME, WARN_LIMIT, sync_warn_count
 from bot.services.users import get_or_create_user, is_frozen_now
-from bot.ui import DIVIDER, balance_status, bar, field, hint, num, user_label
+from bot.services.warns import WARN_LIFETIME, WARN_LIMIT, sync_warn_count
+from bot.ui import DIVIDER, bar, field, hint, num, ratio_indicator, user_label
 
 router = Router(name="commands")
+
+
+def _threshold_mode(rules: Rules) -> str:
+    return "вручную" if rules.activity_t > 0 else "авто по медиане"
 
 
 def build_help_text(rules: Rules, *, admin: bool, owner: bool) -> str:
@@ -34,10 +41,11 @@ def build_help_text(rules: Rules, *, admin: bool, owner: bool) -> str:
         DIVIDER,
         "<b>👥 Участники</b>",
         "🚀 /start — регистрация и главное меню",
-        "👤 /profile — профиль, баллы, нормы и статусы",
-        "📊 /stats — CP за сегодня и прогресс",
-        "💱 /exchange — обмен SP ↔ CP (1 SP = 3 CP)",
+        "👤 /profile — профиль, баллы, активность и статусы",
+        "📊 /stats — CP за сегодня и прогресс активности",
         "🙏 /thanks — ответом на сообщение: +0.5 CP автору",
+        "📝 /appeal — апелляция, если есть предупреждение",
+        f"❄️ /freeze [дни] — бесплатная заморозка на {FREEZE_MIN_DAYS}–{FREEZE_MAX_DAYS} дней",
         "📘 /docs — подробная документация по ролям",
         "🧭 /help — этот мини-гайд",
         "",
@@ -47,9 +55,9 @@ def build_help_text(rules: Rules, *, admin: bool, owner: bool) -> str:
         "• 🧪 SP начисляет админ за работу в научной теме.",
         "",
         hint(
-            f"Потолок: {num(rules.text_daily_cap)} CP за текст + {num(rules.social_daily_cap)} CP за активность. "
-            f"Норма за {rules.norm_days} дн.: CP {num(rules.cp_norm)}, SP {num(rules.sp_norm)}; "
-            f"баланс CP_ratio + SP_ratio ≥ {rules.balance_threshold:g}."
+            f"Норма участия — активность за {ACTIVE_DAYS} дней. Сейчас порог T "
+            f"{num(rules.activity_t) if rules.activity_t > 0 else 'считается автоматически'}. "
+            "Соцбонусы в активность не входят."
         ),
     ]
     if admin:
@@ -57,13 +65,13 @@ def build_help_text(rules: Rules, *, admin: bool, owner: bool) -> str:
             "",
             "<b>⚙️ Админы</b>",
             "Используй кнопки в /status, /users, /warnlist, /exclusions, /settings.",
-            "Команды тоже работают: /report, /status @user, /grant cp|sp @user ±N, /warn, /unwarn, /setwarns, /clearwarns, /adduser, /deluser, /kick, /ban, /audit.",
+            "Команды: /report, /status @user, /grant cp|sp @user ±N, /warn, /unwarn, /setwarns, /clearwarns, /forgive, /adduser, /deluser, /kick, /ban, /audit.",
         ]
     if owner:
         lines += [
             "",
             "<b>🔐 Системные админы</b>",
-            "В /settings есть кнопки для изменения правил. Команды /set..., /freeze, /unfreeze, /renewimmunity тоже работают.",
+            "В /settings есть кнопки для изменения правил. Команды /setactivity, /setimmunity, /freeze, /unfreeze, /renewimmunity тоже работают.",
             "💾 /backup — копия базы придёт в личные сообщения.",
         ]
     return "\n".join(lines)
@@ -76,26 +84,34 @@ def build_docs_text(section: str, rules: Rules, *, admin: bool, owner: bool) -> 
                 "📘 <b>Документация: участники</b>",
                 DIVIDER,
                 "🚀 <b>/start</b> — регистрация, главное меню, быстрые кнопки.",
-                "👤 <b>/profile</b> — кошелёк/заработано SP и CP, нормы, активность 14д, статусы.",
-                "📊 <b>/stats</b> — прогресс за сегодня, следующая награда за сообщение, нормы.",
-                "💱 <b>/exchange</b> — обмен SP ↔ CP: 1 SP = 3 CP. Меняется только кошелёк.",
+                "👤 <b>/profile</b> — кошелёк и «заработано» SP/CP, активность 14д, индикатор SP/CP, статусы.",
+                "📊 <b>/stats</b> — прогресс за сегодня и активность за 14 дней.",
                 "🙏 <b>/thanks</b> — ответь на сообщение участника, автор получит +0.5 CP (лимиты пары).",
-                "🧭 <b>/help</b> — короткий гайд. <b>/docs</b> — эта подробная документация.",
+                "📝 <b>/appeal</b> — апелляция по предупреждению; админы получают уведомление.",
+                f"❄️ <b>/freeze [дни]</b> — заморозка на {FREEZE_MIN_DAYS}–{FREEZE_MAX_DAYS} дней, 1 раз в {FREEZE_COOLDOWN_DAYS} дней.",
+                "🧭 <b>/help</b> — короткий гайд. <b>/docs</b> — эта документация.",
                 "",
-                "<b>Как считается норма</b>",
-                f"• Сообщения от {rules.min_message_chars} символов дают CP с кулдауном {rules.cooldown_seconds} сек.",
-                f"• Дневной потолок: {num(rules.text_daily_cap)} CP за текст + {num(rules.social_daily_cap)} CP за соцбонусы.",
-                (
-                    f"• За период {rules.norm_days} дн.: CP {num(rules.cp_norm)}, "
-                    f"SP {num(rules.sp_norm)}."
-                ),
-                (
-                    "• Балансовая норма: CP_ratio + SP_ratio ≥ "
-                    f"{rules.balance_threshold:g}, где ratio = min(факт / норма, 1)."
-                ),
-                "• Нельзя закрыть норму только сообщениями или только работами: нужны оба направления.",
-                "• Обмен и автоконвертация не меняют «заработано», нормы и активность — только кошелёк.",
-                "• Active_Score_14d — справочная метрика: не меняет CP/SP.",
+                "<b>Как считается активность</b>",
+                f"• Active_Score_14d = Σ min(CP за текст за день, 5) + SP за день за {ACTIVE_DAYS} дней.",
+                "• Соцбонусы (реакции и /thanks) в активность не входят.",
+                "• Порог T: до 20 участников — 5; дальше median − 5, зажатая в 5…10.",
+                f"• Сейчас T задан {'вручную' if rules.activity_t > 0 else 'автоматически'}.",
+                "",
+                "<b>Жизненный цикл</b>",
+                f"• 🛡 Иммунитет новичка — {rules.immunity_days} дней после регистрации.",
+                f"• 📉 Ниже порога — предупреждение и {WARNING_DAYS} дней на восстановление.",
+                "• 📝 Если не успел — /appeal или /freeze; окончательное решение принимает админ.",
+                f"• ❄️ После заморозки — {ADAPTATION_DAYS} дней адаптации без проверки.",
+                "",
+                "<b>Индикатор SP/CP</b>",
+                "• 🟢 40/60–60/40 — сбалансированный вклад.",
+                "• 🟡 20/80–80/20 — рабочий диапазон.",
+                "• 🔴 сильнее 80/20 — выраженный перекос.",
+                "• Это визуальная подсказка: штрафов за перекос нет.",
+                "",
+                "<b>Варны</b>",
+                f"• Выдаёт админ вручную; варн живёт {WARN_LIFETIME.days} дней.",
+                f"• Больше {WARN_LIMIT} активных варнов — кандидат на исключение.",
                 "",
                 hint("Кнопки под сообщениями позволяют открыть профиль, статистику и документацию без ввода команд."),
             ]
@@ -105,10 +121,12 @@ def build_docs_text(section: str, rules: Rules, *, admin: bool, owner: bool) -> 
             [
                 "📘 <b>Документация: админы</b>",
                 DIVIDER,
-                "📨 <b>/report</b> — отчёт по нормам сейчас.",
+                "📨 <b>/report</b> — ручной отчёт по активности 14д и статусам участников.",
+                "🚨 <b>/exclusions</b> — кандидаты по активности и по варнам.",
                 "👥 <b>/users</b> — список участников с пагинацией и быстрым поиском.",
                 "🔎 <b>/status @user</b> — карточка участника и кнопки действий.",
-                "🎁 <b>/grant cp|sp @user ±N [причина]</b> — плюс в заработано/нормы, минус только с кошелька.",
+                "🎁 <b>/grant cp|sp @user ±N [причина]</b> — плюс в «заработано», минус только с кошелька.",
+                "✅ <b>/forgive @user</b> — снять предупреждение/кандидата и дать 7 дней адаптации.",
                 (
                     f"⚠️ <b>/warn /unwarn /setwarns /clearwarns</b> — варны на "
                     f"{WARN_LIFETIME.days} дней, порог > {WARN_LIMIT}."
@@ -118,17 +136,18 @@ def build_docs_text(section: str, rules: Rules, *, admin: bool, owner: bool) -> 
                 "📜 <b>/audit [user] [kind] [days]</b> — журнал операций: фильтры по участнику, типу, периоду; пагинация.",
                 "⚙️ <b>/settings</b> — просмотр текущих правил (изменение только системным админам).",
                 "",
-                "<b>Отчёт и рекомендации</b>",
-                "• Каждые 5 дней бот присылает отчёт по фиксированным окнам.",
-                "• Кандидаты на выбывание — только рекомендация: варн, кик и бан применяет админ вручную.",
-                "• Формальное основание: два периода подряд ниже баланса или активность ниже T.",
+                "<b>Активность и рекомендации</b>",
+                "• Бот раз в сутки проверяет Active_Score_14d и присылает предупреждение участнику.",
+                "• Через 7 дней низкой активности участник становится кандидатом; админам приходит уведомление.",
+                "• /freeze и /unfreeze доступны системным админам; участник также может заморозиться сам.",
+                "• Кандидат — только рекомендация: варн, кик и бан применяет админ вручную.",
                 "",
                 "<b>SP за работу</b>",
                 "Опубликуй файл в научной теме с подписью:",
                 "<code>Автор: @username - статья - 15 SP</code>",
                 "Тип: статья/отрывок (можно «отрезок»). Сумму задаёт админ.",
                 "",
-                hint("В карточке /status можно нажимать кнопки варнов, грантов, kick/ban без ручного ввода."),
+                hint("В карточке /status можно нажимать кнопки варнов, грантов, прощения, kick/ban без ручного ввода."),
             ]
         )
     if section == "owners" and owner:
@@ -137,14 +156,19 @@ def build_docs_text(section: str, rules: Rules, *, admin: bool, owner: bool) -> 
                 "📘 <b>Документация: системные админы</b>",
                 DIVIDER,
                 "🔐 <b>/settings</b> — просмотр и изменение правил кнопками или командами.",
-                "🎯 Нормы: /setnorm cp|sp, /setperiod, /setbalance, /setactivity.",
-                "💱 Автоконвертация: /setautoconvert on|off.",
-                "🚦 Контроль: /setstrict on|off.",
-                "🛡 Защита: /setimmunity, /renewimmunity @user [дни].",
+                "📈 Активность: /setactivity N (0 — авто по медиане), /setimmunity.",
+                "🛡 Защита: /renewimmunity @user [дни].",
                 "❄️ Заморозка: /freeze @user [дни], /unfreeze @user.",
                 "💬 CP: /setcooldown, /setminchars, /setcap text|social, /setpair reaction|thanks.",
-                "🗓 Отчёты: /setreport, /setreporttime, /resetsettings.",
+                "↩️ Сброс: /resetsettings.",
                 "💾 Бэкап: /backup — копия data/bot.db приходит в личные сообщения.",
+                "",
+                "<b>Жизненный цикл</b>",
+                f"• Иммунитет — {rules.immunity_days} дней.",
+                f"• Предупреждение — {WARNING_DAYS} дней, затем кандидат для админов.",
+                f"• Заморозка — {FREEZE_MIN_DAYS}–{FREEZE_MAX_DAYS} дней, 1 раз в {FREEZE_COOLDOWN_DAYS} дней.",
+                f"• После заморозки — {ADAPTATION_DAYS} дней адаптации.",
+                "• Порог T учитывает только активность; админы входят в N и медиану, но не в кандидаты.",
                 "",
                 hint("Правила сохраняются в bot_settings и применяются сразу, перезапуск не нужен."),
             ]
@@ -184,13 +208,6 @@ async def build_profile_view(session: AsyncSession, tg_user, *, rules: Rules | N
     user, _ = await get_or_create_user(session, tg_user)
     rules = rules or await get_rules(session)
     now = utcnow()
-    window = await current_window(
-        session, now=now, interval=rules.norm_days, tz_name=settings.timezone
-    )
-    period_cp, period_sp = await get_window_totals(
-        session, user, window.start, window.end
-    )
-    ratio = balance_ratio(period_cp, period_sp, rules.cp_norm, rules.sp_norm)
     await sync_warn_count(session, user, now=now)
     score = await recompute_active_score(session, user, now=now)
     _, activity_t = await activity_threshold(session, now=now, rules=rules)
@@ -201,19 +218,11 @@ async def build_profile_view(session: AsyncSession, tg_user, *, rules: Rules | N
         DIVIDER,
         field("🧪", "SP", f"{num(user.sp_balance)} на кошельке · {num(user.sp_earned)} заработано"),
         field("💬", "CP", f"{num(user.cp_balance)} на кошельке · {num(user.cp_earned)} заработано"),
-        field("📈", "Активность за 14 дней", f"{num(score)} / порог {num(activity_t)}"),
+        f"⚖️ {ratio_indicator(user.cp_earned, user.sp_earned)}",
+        field("📈", f"Активность за {ACTIVE_DAYS} дней", f"{num(score)} / порог {num(activity_t)}"),
+        f"   {bar(score, activity_t)}",
         field("📝", "Работы", f"статей {user.articles_count}, отрывков {user.excerpts_count}"),
         field("📅", "В сообществе с", f"{to_local(user.first_seen_at, settings.timezone):%d.%m.%Y}"),
-        "",
-        f"<b>Норма за {rules.norm_days} дн. ({window.label})</b>",
-        f"💬 CP {bar(period_cp, rules.cp_norm)} {num(period_cp)}/{num(rules.cp_norm)}",
-        f"🧪 SP {bar(period_sp, rules.sp_norm)} {num(period_sp)}/{num(rules.sp_norm)}",
-        field(
-            "⚖️",
-            "Баланс",
-            f"{ratio * 100:.0f}% / порог {rules.balance_threshold * 100:g}%",
-        ),
-        field("🚦", "Статус", balance_status(ratio, rules.balance_threshold)),
     ]
 
     statuses: list[str] = []
@@ -221,6 +230,8 @@ async def build_profile_view(session: AsyncSession, tg_user, *, rules: Rules | N
         statuses.append("🔐 системный админ")
     elif user.is_admin:
         statuses.append("👑 администратор")
+    if is_admin_id(user.tg_id):
+        statuses.append("🛡 проверка активности не применяется")
     if is_frozen_now(user, now=now):
         if user.frozen_until is not None:
             statuses.append(
@@ -229,22 +240,48 @@ async def build_profile_view(session: AsyncSession, tg_user, *, rules: Rules | N
         else:
             statuses.append("❄️ заморозка")
     if user.immunity_until and user.immunity_until > now:
-        statuses.append(f"🛡 иммунитет новичка до {to_local(user.immunity_until, settings.timezone):%d.%m.%Y}")
+        statuses.append(
+            f"🛡 иммунитет новичка до {to_local(user.immunity_until, settings.timezone):%d.%m.%Y}"
+        )
+    if user.activity_grace_until and user.activity_grace_until > now:
+        statuses.append(
+            f"🌱 адаптация до {to_local(user.activity_grace_until, settings.timezone):%d.%m.%Y}"
+        )
     warns = int(user.warn_count or 0)
     if warns > 0:
         statuses.append(f"⚠️ варнов: {warns}")
     if warns > WARN_LIMIT:
-        statuses.append("🚨 кандидат на исключение")
+        statuses.append("🚨 кандидат на исключение по варнам")
+    statuses += activity_status_lines(
+        user,
+        score=score,
+        threshold=activity_t,
+        now=now,
+    )
+
     if statuses:
         lines += ["", "<b>Статусы</b>", *[f"• {item}" for item in statuses]]
+
+    freeze_left = freeze_days_left(user, now=now)
+    if freeze_left > 0:
+        lines.append(
+            field("❄️", "Повторная заморозка", f"через {freeze_left} дн.")
+        )
 
     lines += [
         "",
         hint(
-            f"Варны живут {WARN_LIFETIME.days} дней; порог — больше {WARN_LIMIT}. "
-            "Низкая активность только попадает в рекомендации, баллы не меняет."
+            f"Активность считается за {ACTIVE_DAYS} дней: min(CP за текст, 5) + SP. "
+            "Соцбонусы не входят, баллы за это не списываются."
         ),
-        hint("Обмен SP ↔ CP: /exchange (1 SP = 3 CP). Меняется только кошелёк."),
+        hint(
+            f"Ниже порога — предупреждение и {WARNING_DAYS} дней на восстановление. "
+            f"/appeal — апелляция, /freeze — заморозка {FREEZE_MIN_DAYS}–{FREEZE_MAX_DAYS} дней."
+        ),
+        hint(
+            f"Варны — отдельный ручной инструмент: {WARN_LIFETIME.days} дней, "
+            f"порог — больше {WARN_LIMIT}."
+        ),
     ]
     return "\n".join(lines), back_to_menu()
 
@@ -254,10 +291,8 @@ def _render_stats(
     rules: Rules,
     messages_today: int,
     cp_today: float,
-    period_cp: float,
-    period_sp: float,
-    window_label: str,
-    ratio: float,
+    score: float,
+    activity_t: float,
 ) -> str:
     next_position = messages_today + 1
     next_reward = message_reward_for(next_position)
@@ -282,15 +317,14 @@ def _render_stats(
             "",
             next_line,
             "",
-            f"<b>Норма за {rules.norm_days} дней ({window_label})</b>",
-            f"💬 CP {bar(period_cp, rules.cp_norm)} {num(period_cp)}/{num(rules.cp_norm)}",
-            f"🧪 SP {bar(period_sp, rules.sp_norm)} {num(period_sp)}/{num(rules.sp_norm)}",
-            field(
-                "⚖️",
-                "Баланс",
-                f"{ratio * 100:.0f}% / порог {rules.balance_threshold * 100:g}%",
-            ),
-            field("🚦", "Статус", balance_status(ratio, rules.balance_threshold)),
+            f"<b>Активность за {ACTIVE_DAYS} дней</b>",
+            f"📈 {bar(score, activity_t)} {num(score)}/{num(activity_t)}",
+            field("🎯", "Порог T", f"{num(activity_t)} ({_threshold_mode(rules)})"),
+            "",
+            "<b>Вклад за всё время</b>",
+            field("💬", "CP", num(user.cp_earned)),
+            field("🧪", "SP", num(user.sp_earned)),
+            f"⚖️ {ratio_indicator(user.cp_earned, user.sp_earned)}",
             "",
             hint(f"Кулдаун — {rules.cooldown_seconds} сек, минимум {rules.min_message_chars} символов."),
         ]
@@ -302,13 +336,8 @@ async def build_stats_view(session: AsyncSession, tg_user, *, rules: Rules | Non
     rules = rules or await get_rules(session)
     messages_today, cp_today = await get_today_stats(session, user)
     now = utcnow()
-    window = await current_window(
-        session, now=now, interval=rules.norm_days, tz_name=settings.timezone
-    )
-    period_cp, period_sp = await get_window_totals(
-        session, user, window.start, window.end
-    )
-    ratio = balance_ratio(period_cp, period_sp, rules.cp_norm, rules.sp_norm)
+    score = await recompute_active_score(session, user, now=now)
+    _, activity_t = await activity_threshold(session, now=now, rules=rules)
     await session.commit()
     return (
         _render_stats(
@@ -316,10 +345,8 @@ async def build_stats_view(session: AsyncSession, tg_user, *, rules: Rules | Non
             rules,
             messages_today,
             cp_today,
-            period_cp,
-            period_sp,
-            window.label,
-            ratio,
+            score,
+            activity_t,
         ),
         back_to_menu(),
     )

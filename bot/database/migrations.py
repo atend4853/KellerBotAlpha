@@ -32,6 +32,13 @@ _USERS_NEW_COLUMNS = {
     "is_frozen": "BOOLEAN DEFAULT 0 NOT NULL",
     "frozen_until": "DATETIME",
     "immunity_until": "DATETIME",
+    "activity_grace_until": "DATETIME",
+    "activity_warning_at": "DATETIME",
+    "activity_warning_deadline": "DATETIME",
+    "activity_candidate_at": "DATETIME",
+    "appeal_requested_at": "DATETIME",
+    "appeal_text": "TEXT",
+    "freeze_used_at": "DATETIME",
     "warning_started_at": "DATETIME",
     "warn_count": "INTEGER DEFAULT 0 NOT NULL",
     "warning_reason": "TEXT",
@@ -47,6 +54,21 @@ _INDEXES = (
 )
 
 _WARN_LIFETIME_DAYS = settings.warn_lifetime_days
+
+# Правила и служебные ключи, которые больше не используются.
+_OBSOLETE_SETTINGS = (
+    "rule_cp_norm",
+    "rule_sp_norm",
+    "rule_balance_threshold",
+    "rule_auto_convert",
+    "rule_norm_days",
+    "rule_strict_norms",
+    "rule_report_interval_days",
+    "rule_report_time",
+    "report_anchor_date",
+    "report_last_date",
+    "autoconvert_last_period",
+)
 
 
 def _as_datetime(value: object) -> datetime | None:
@@ -180,6 +202,17 @@ def _drop_empty_legacy_tables(conn: Connection, tables: set[str]) -> None:
             )
 
 
+def _drop_obsolete_settings(conn: Connection, tables: set[str]) -> None:
+    """Удаляет настройки снятых подсистем (периодная норма, обмен, отчёты)."""
+    if "bot_settings" not in tables:
+        return
+    for key in _OBSOLETE_SETTINGS:
+        conn.execute(
+            text("DELETE FROM bot_settings WHERE key = :key"),
+            {"key": key},
+        )
+
+
 def apply_migrations(conn: Connection) -> None:
     """Идемпотентно догоняет схему старой базы до текущих моделей."""
     inspector = inspect(conn)
@@ -208,6 +241,16 @@ def apply_migrations(conn: Connection) -> None:
             ),
             {"delta": f"+{settings.newbie_immunity_days} days"},
         )
+        # Иммунитет был 7 дней; доводим его до актуального срока (14 дней).
+        conn.execute(
+            text(
+                "UPDATE users "
+                "SET immunity_until = datetime(first_seen_at, :delta) "
+                "WHERE immunity_until IS NOT NULL "
+                "AND immunity_until < datetime(first_seen_at, :delta)"
+            ),
+            {"delta": f"+{settings.newbie_immunity_days} days"},
+        )
         # Раньше был только флаг предупреждения — превращаем его в один варн.
         conn.execute(
             text(
@@ -223,3 +266,4 @@ def apply_migrations(conn: Connection) -> None:
 
     _cleanup_orphans(conn, tables)
     _drop_empty_legacy_tables(conn, tables)
+    _drop_obsolete_settings(conn, tables)

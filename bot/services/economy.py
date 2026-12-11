@@ -41,45 +41,6 @@ BONUS_REACTIONS = frozenset({"🧠", "🔥"})
 REACTION_BONUS = 0.5
 THANKS_BONUS = 0.5
 
-# Курс обмена: 1 SP = 3 CP. Обмен меняет только кошельки, но не `earned`.
-CP_PER_SP = 3.0
-
-
-def norm_component(actual: float, norm: float) -> float:
-    """Доля выполнения одной валюты: 0..1, не больше 100%."""
-    if norm <= 0:
-        return 1.0
-    return min(max(actual, 0.0) / norm, 1.0)
-
-
-def balance_ratio(
-    cp: float,
-    sp: float,
-    cp_norm: float,
-    sp_norm: float,
-) -> float:
-    """Балансовая норма: CP_ratio + SP_ratio.
-
-    Порог 1.5 означает «минимум 50% по каждой валюте, сумма — 150%».
-    Полностью заменить одно направление другим нельзя.
-    """
-    return norm_component(cp, cp_norm) + norm_component(sp, sp_norm)
-
-
-def balance_cp_equivalent(cp: float, sp: float) -> float:
-    """Справочный эквивалент для отображения: CP + 3 × SP."""
-    return cp + CP_PER_SP * sp
-
-
-def balance_met(
-    cp: float,
-    sp: float,
-    cp_norm: float,
-    sp_norm: float,
-    threshold: float,
-) -> bool:
-    return balance_ratio(cp, sp, cp_norm, sp_norm) + 1e-9 >= threshold
-
 
 def count_meaningful_chars(text: str) -> int:
     """Длина текста без лишних пробелов: 'привет   мир' -> 'привет мир'."""
@@ -456,15 +417,3 @@ async def get_activity_counts_map(
             bucket[1] += int(count or 0)
     return {user_id: (messages, works) for user_id, (messages, works) in counts.items()}
 
-
-async def get_period_totals(
-    session: AsyncSession,
-    user: User,
-    *,
-    days: int | None = None,
-    now: datetime | None = None,
-) -> tuple[float, float]:
-    """Возвращает (заработано CP, заработано SP) за последние N дней."""
-    days = days or (await get_rules(session)).norm_days
-    now = now or utcnow()
-    return await get_window_totals(session, user, now - timedelta(days=days), now)

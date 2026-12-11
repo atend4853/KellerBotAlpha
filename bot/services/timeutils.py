@@ -36,13 +36,3 @@ def local_day_bounds_utc(now_utc: datetime, tz_name: str) -> tuple[datetime, dat
 def to_local(now_utc: datetime, tz_name: str) -> datetime:
     """Переводит naive UTC в локальное время сообщества для отображения."""
     return now_utc.replace(tzinfo=UTC).astimezone(ZoneInfo(tz_name))
-
-
-def next_report_run(now_utc: datetime, tz_name: str, at_time: time) -> datetime:
-    """Ближайший запуск отчёта в локальное время, результат — naive UTC."""
-    tz = ZoneInfo(tz_name)
-    local_now = now_utc.replace(tzinfo=UTC).astimezone(tz)
-    candidate = datetime.combine(local_now.date(), at_time, tzinfo=tz)
-    if candidate <= local_now:
-        candidate += timedelta(days=1)
-    return candidate.astimezone(UTC).replace(tzinfo=None)
