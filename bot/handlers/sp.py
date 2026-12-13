@@ -1,4 +1,4 @@
-"""SP за работы: админ публикует файл с подписью в научной теме."""
+"""SP за раШарки: админ публикует файл с подписью в научной теме."""
 
 from __future__ import annotations
 
@@ -57,7 +57,7 @@ def _in_science_place(message: Message) -> bool:
 
 
 class ScienceWorkFilter(BaseFilter):
-    """Файл от админа в научной теме; подпись проверяет обработчик."""
+    """Файл от админа в научной теме; подпись проверяет обраШаркичик."""
 
     async def __call__(self, message: Message) -> bool:
         user = message.from_user
@@ -100,7 +100,7 @@ async def on_science_work(
         await message.reply(
             f"🔎 <b>Не нашёл автора</b> <code>{escape(mark.author_ref)}</code>\n"
             f"{DIVIDER}\n"
-            "Пусть он напишет боту /start, после чего повтори публикацию.\n\n"
+            "Пусть он напишет Шарки /start, после чего повтори публикацию.\n\n"
             + hint("Если у автора нет username, укажи id и его Telegram ID.")
         )
         return
@@ -116,8 +116,8 @@ async def on_science_work(
     )
     if operation is None:
         await message.reply(
-            "⏸ <b>За эту работу SP уже начислены.</b>\n\n"
-            + hint("Можно опубликовать другую работу — она будет учтена.")
+            "⏸ <b>За эту раШарки SP уже начислены.</b>\n\n"
+            + hint("Можно опубликовать другую раШарки — она будет учтена.")
         )
         return
 
@@ -131,7 +131,7 @@ async def on_science_work(
         + "\n"
         + field(
             "📝",
-            "Работы",
+            "РаШарки",
             f"статей {author.articles_count}, отрывков {author.excerpts_count}",
         )
         + "\n\n"

@@ -64,5 +64,5 @@ async def init_db() -> None:
 
 
 async def close_db() -> None:
-    """Закрывает пул соединений при остановке бота."""
+    """Закрывает пул соединений при остановке Шарки."""
     await engine.dispose()

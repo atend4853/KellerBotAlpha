@@ -69,7 +69,7 @@ async def on_menu(callback: CallbackQuery, session: AsyncSession, state: FSMCont
     text = (
         "🏠 <b>Главное меню</b>\n"
         f"{DIVIDER}\n"
-        "Выбери действие кнопками ниже. Команды тоже работают.\n\n"
+        "Выбери действие кнопками ниже. Команды тоже раШаркиют.\n\n"
         + hint(
             f"Норма участия — активность за 14 дней "
             f"(порог T: {rules.activity_t:g} или авто по медиане). "

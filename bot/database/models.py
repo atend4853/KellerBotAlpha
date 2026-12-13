@@ -1,4 +1,4 @@
-"""ORM-модели бота."""
+"""ORM-модели Шарки."""
 
 from __future__ import annotations
 
@@ -78,6 +78,18 @@ class User(Base):
     appeal_requested_at: Mapped[datetime | None] = mapped_column(DateTime)
     appeal_text: Mapped[str | None] = mapped_column(Text)
     freeze_used_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+    # --- Закон первой научной раШарки ---
+    first_work_due_at: Mapped[datetime | None] = mapped_column(DateTime)
+    first_work_reminded_at: Mapped[datetime | None] = mapped_column(DateTime)
+    first_work_warning_at: Mapped[datetime | None] = mapped_column(DateTime)
+    first_work_deadline: Mapped[datetime | None] = mapped_column(DateTime)
+    first_work_candidate_at: Mapped[datetime | None] = mapped_column(DateTime)
+    first_work_done_at: Mapped[datetime | None] = mapped_column(DateTime)
+    first_work_exempt_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+    # --- Мягкий пинг тишины ---
+    silence_ping_at: Mapped[datetime | None] = mapped_column(DateTime)
 
     # --- Варны (отдельный ручной инструмент) ---
     warning_started_at: Mapped[datetime | None] = mapped_column(DateTime)
@@ -193,7 +205,7 @@ class ChatMessage(Base):
 
 
 class BotSetting(Base):
-    """Простое key-value хранилище состояния бота (якорь отчётов и т.п.)."""
+    """Простое key-value хранилище состояния Шарки (якорь отчётов и т.п.)."""
 
     __tablename__ = "bot_settings"
 

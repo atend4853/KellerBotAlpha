@@ -1,4 +1,4 @@
-"""Мидлварь, которая выдаёт каждому обработчику свою сессию БД."""
+"""Мидлварь, которая выдаёт каждому обраШаркичику свою сессию БД."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from bot.database.base import async_session_factory
 
 
 class DbSessionMiddleware(BaseMiddleware):
-    """Кладёт AsyncSession в data["session"] и закрывает её после обработки."""
+    """Кладёт AsyncSession в data["session"] и закрывает её после обраШаркики."""
 
     async def __call__(
         self,

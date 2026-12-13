@@ -1,4 +1,4 @@
-"""Простые key-value настройки бота в БД."""
+"""Простые key-value настройки Шарки в БД."""
 
 from __future__ import annotations
 

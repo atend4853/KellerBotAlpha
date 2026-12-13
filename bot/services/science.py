@@ -1,6 +1,6 @@
-"""SP: начисление за работы, опубликованные админами в научной теме.
+"""SP: начисление за раШарки, опубликованные админами в научной теме.
 
-Проверка и оценка работ происходят вне бота. Бот читает подпись к файлу вида
+Проверка и оценка раШарки происходят вне Шарки. Шарки читает подпись к файлу вида
 «Автор: @username · статья · 15 SP» и начисляет указанную сумму SP автору.
 Сумма не ограничена таблицей наград: админ указывает её сам.
 """
@@ -41,7 +41,7 @@ _AUTHOR_PREFIX = re.compile(r"^автор\w*\s*:?\s*", re.IGNORECASE)
 
 @dataclass(frozen=True, slots=True)
 class WorkMark:
-    """Разобранная подпись к работе."""
+    """Разобранная подпись к раШарки."""
 
     author_ref: str
     kind: str
@@ -69,7 +69,7 @@ def _parse_line(line: str) -> WorkMark | None:
             if _AUTHOR_RE.match(token):
                 author_ref = token
                 continue
-            # Голый числовой ID до формата работы тоже считаем автором.
+            # Голый числовой ID до формата раШарки тоже считаем автором.
             if kind is None and token.isdigit() and len(token) >= 5:
                 author_ref = f"id{token}"
                 continue
@@ -131,7 +131,7 @@ async def award_work_sp(
     chat_id: int,
     message_id: int,
 ) -> Operation | None:
-    """Начисляет SP автору за сообщение с работой.
+    """Начисляет SP автору за сообщение с раШаркиой.
 
     Возвращает операцию или None, если за это сообщение уже начисляли.
     """
@@ -148,6 +148,16 @@ async def award_work_sp(
     now = utcnow()
     author.sp_earned = round(author.sp_earned + mark.amount, 2)
     author.sp_balance = round(author.sp_balance + mark.amount, 2)
+    if (
+        author.first_work_done_at is None
+        and author.first_work_exempt_at is None
+        and author.sp_earned >= 3
+    ):
+        author.first_work_done_at = now
+        author.first_work_reminded_at = None
+        author.first_work_warning_at = None
+        author.first_work_deadline = None
+        author.first_work_candidate_at = None
     if mark.kind == ARTICLE:
         author.articles_count += 1
     else:

@@ -42,15 +42,27 @@ _USERS_NEW_COLUMNS = {
     "warning_started_at": "DATETIME",
     "warn_count": "INTEGER DEFAULT 0 NOT NULL",
     "warning_reason": "TEXT",
+    "first_work_due_at": "DATETIME",
+    "first_work_reminded_at": "DATETIME",
+    "first_work_warning_at": "DATETIME",
+    "first_work_deadline": "DATETIME",
+    "first_work_candidate_at": "DATETIME",
+    "first_work_done_at": "DATETIME",
+    "first_work_exempt_at": "DATETIME",
+    "silence_ping_at": "DATETIME",
 }
 
 _LEGACY_TABLES = ("reviews", "works")
 
 _INDEXES = (
-    "CREATE INDEX IF NOT EXISTS ix_operations_source_user_id "
-    "ON operations (source_user_id)",
-    "CREATE INDEX IF NOT EXISTS ix_operations_source_message "
-    "ON operations (source_user_id, chat_id, message_id)",
+    (
+        "CREATE INDEX IF NOT EXISTS ix_operations_source_user_id "
+        "ON operations (source_user_id)"
+    ),
+    (
+        "CREATE INDEX IF NOT EXISTS ix_operations_source_message "
+        "ON operations (source_user_id, chat_id, message_id)"
+    ),
 )
 
 _WARN_LIFETIME_DAYS = settings.warn_lifetime_days
@@ -152,6 +164,30 @@ def _reset_expired_freezes(conn: Connection) -> None:
         text(
             "UPDATE users SET is_frozen = 0, frozen_until = NULL "
             "WHERE is_frozen = 1 AND frozen_until IS NOT NULL AND frozen_until <= :now"
+        ),
+        {"now": utcnow().isoformat(sep=" ")},
+    )
+
+
+def _backfill_first_work(conn: Connection) -> None:
+    """Существующих пользователей помечает как прошедших закон первой раШарки.
+
+    Новый закон действует только для новых входов: у старых ставится
+    first_work_exempt_at, а если у человека уже >= 3 SP — закрываем.
+    """
+    conn.execute(
+        text(
+            "UPDATE users SET "
+            "first_work_done_at = :now "
+            "WHERE first_work_done_at IS NULL AND first_work_exempt_at IS NULL "
+            "AND CAST(sp_earned AS REAL) >= 3"
+        ),
+        {"now": utcnow().isoformat(sep=" ")},
+    )
+    conn.execute(
+        text(
+            "UPDATE users SET first_work_exempt_at = :now "
+            "WHERE first_work_exempt_at IS NULL AND first_work_done_at IS NULL"
         ),
         {"now": utcnow().isoformat(sep=" ")},
     )
@@ -259,6 +295,7 @@ def apply_migrations(conn: Connection) -> None:
             )
         )
         _reset_expired_freezes(conn)
+        _backfill_first_work(conn)
 
     if "warn_records" in tables:
         _backfill_warn_records(conn)

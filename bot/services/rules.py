@@ -1,4 +1,4 @@
-"""Динамические правила сообщества: владельцы меняют их без перезапуска бота.
+"""Динамические правила сообщества: владельцы меняют их без перезапуска Шарки.
 
 Значения лежат в `bot_settings`; если ключа нет, берётся дефолт из .env/кода.
 """
@@ -157,7 +157,7 @@ async def update_rule(session: AsyncSession, key: str, raw: str) -> str:
 
 
 async def reset_rules(session: AsyncSession) -> None:
-    """Удаляет все переопределения — дальше снова работают дефолты."""
+    """Удаляет все переопределения — дальше снова раШаркиют дефолты."""
     for key in RULES_KEYS:
         setting = await session.get(BotSetting, key)
         if setting is not None:

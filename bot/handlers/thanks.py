@@ -34,7 +34,7 @@ async def cmd_thanks(message: Message, session: AsyncSession) -> None:
     if replied.from_user.id == tg_user.id:
         await message.reply(
             "🙂 <b>Себя благодарить не нужно</b>\n\n"
-            + hint("Выбери сообщение другого участника — и бот начислит ему CP.")
+            + hint("Выбери сообщение другого участника — и Шарки начислит ему CP.")
         )
         return
 

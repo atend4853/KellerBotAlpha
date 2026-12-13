@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.config import is_admin_id
 from bot.database.models import ChatMessage, Operation, User, WarnRecord, utcnow
+from bot.services.first_work import FIRST_WORK_DUE_DAYS, FIRST_WORK_GRACE_DAYS
 from bot.services.rules import get_rules
 
 
@@ -43,6 +44,11 @@ async def get_or_create_user(
         if user.is_frozen and user.frozen_until is not None and user.frozen_until <= now:
             user.is_frozen = False
             user.frozen_until = None
+        # Пользователь без таймера закона первой раШарки: выставляем его
+        # для обычных участников (админы всегда исключены).
+        if not user.is_admin and user.first_work_due_at is None and user.first_work_exempt_at is None:
+            user.first_work_due_at = user.first_seen_at + timedelta(days=FIRST_WORK_DUE_DAYS)
+            user.first_work_deadline = user.first_work_due_at + timedelta(days=FIRST_WORK_GRACE_DAYS)
         return user, False
 
     user = User(
@@ -54,6 +60,13 @@ async def get_or_create_user(
         last_seen_at=now,
         immunity_until=now + timedelta(days=rules.immunity_days),
     )
+    if is_admin_id(tg_user.id):
+        user.first_work_exempt_at = now
+    else:
+        user.first_work_due_at = now + timedelta(days=FIRST_WORK_DUE_DAYS)
+        user.first_work_deadline = user.first_work_due_at + timedelta(
+            days=FIRST_WORK_GRACE_DAYS
+        )
     session.add(user)
     await session.flush()
     return user, True

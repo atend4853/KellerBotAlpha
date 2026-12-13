@@ -10,7 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from bot.config import is_admin_id, is_owner_id, settings
 from bot.database.models import utcnow
 from bot.keyboards import back_to_menu, docs_menu
-from bot.services.activity import ACTIVE_DAYS, activity_threshold, recompute_active_score
+from bot.services.activity import (
+    ACTIVE_DAYS,
+    activity_threshold,
+    recompute_active_score,
+)
 from bot.services.economy import get_today_stats, message_reward_for
 from bot.services.lifecycle import (
     ADAPTATION_DAYS,
@@ -49,10 +53,10 @@ def build_help_text(rules: Rules, *, admin: bool, owner: bool) -> str:
         "📘 /docs — подробная документация по ролям",
         "🧭 /help — этот мини-гайд",
         "",
-        "<b>Как заработать баллы</b>",
+        "<b>Как зараШаркить баллы</b>",
         f"• 💬 Сообщения от {rules.min_message_chars} символов, кулдаун {rules.cooldown_seconds} сек.",
         f"• 🧠/🔥 и /thanks — соцбонусы до {num(rules.social_daily_cap)} CP в сутки.",
-        "• 🧪 SP начисляет админ за работу в научной теме.",
+        "• 🧪 SP начисляет админ за раШарки в научной теме.",
         "",
         hint(
             f"Норма участия — активность за {ACTIVE_DAYS} дней. Сейчас порог T "
@@ -71,7 +75,7 @@ def build_help_text(rules: Rules, *, admin: bool, owner: bool) -> str:
         lines += [
             "",
             "<b>🔐 Системные админы</b>",
-            "В /settings есть кнопки для изменения правил. Команды /setactivity, /setimmunity, /freeze, /unfreeze, /renewimmunity тоже работают.",
+            "В /settings есть кнопки для изменения правил. Команды /setactivity, /setimmunity, /freeze, /unfreeze, /renewimmunity тоже раШаркиют.",
             "💾 /backup — копия базы придёт в личные сообщения.",
         ]
     return "\n".join(lines)
@@ -84,7 +88,7 @@ def build_docs_text(section: str, rules: Rules, *, admin: bool, owner: bool) -> 
                 "📘 <b>Документация: участники</b>",
                 DIVIDER,
                 "🚀 <b>/start</b> — регистрация, главное меню, быстрые кнопки.",
-                "👤 <b>/profile</b> — кошелёк и «заработано» SP/CP, активность 14д, индикатор SP/CP, статусы.",
+                "👤 <b>/profile</b> — кошелёк и «зараШаркино» SP/CP, активность 14д, индикатор SP/CP, статусы.",
                 "📊 <b>/stats</b> — прогресс за сегодня и активность за 14 дней.",
                 "🙏 <b>/thanks</b> — ответь на сообщение участника, автор получит +0.5 CP (лимиты пары).",
                 "📝 <b>/appeal</b> — апелляция по предупреждению; админы получают уведомление.",
@@ -102,6 +106,8 @@ def build_docs_text(section: str, rules: Rules, *, admin: bool, owner: bool) -> 
                 f"• 📉 Ниже порога — предупреждение и {WARNING_DAYS} дней на восстановление.",
                 "• 📝 Если не успел — /appeal или /freeze; окончательное решение принимает админ.",
                 f"• ❄️ После заморозки — {ADAPTATION_DAYS} дней адаптации без проверки.",
+                "• 🔍 Закон первой научной раШарки: напоминание на 21-й день, предупреждение на 30-й, кандидат на 37-й. Нужно ≥ 3 SP.",
+                "• 🔇 Мягкий пинг тишины: 6 дней без оплаченных сообщений, один пинг на период.",
                 "",
                 "<b>Индикатор SP/CP</b>",
                 "• 🟢 40/60–60/40 — сбалансированный вклад.",
@@ -125,7 +131,7 @@ def build_docs_text(section: str, rules: Rules, *, admin: bool, owner: bool) -> 
                 "🚨 <b>/exclusions</b> — кандидаты по активности и по варнам.",
                 "👥 <b>/users</b> — список участников с пагинацией и быстрым поиском.",
                 "🔎 <b>/status @user</b> — карточка участника и кнопки действий.",
-                "🎁 <b>/grant cp|sp @user ±N [причина]</b> — плюс в «заработано», минус только с кошелька.",
+                "🎁 <b>/grant cp|sp @user ±N [причина]</b> — плюс в «зараШаркино», минус только с кошелька.",
                 "✅ <b>/forgive @user</b> — снять предупреждение/кандидата и дать 7 дней адаптации.",
                 (
                     f"⚠️ <b>/warn /unwarn /setwarns /clearwarns</b> — варны на "
@@ -137,12 +143,12 @@ def build_docs_text(section: str, rules: Rules, *, admin: bool, owner: bool) -> 
                 "⚙️ <b>/settings</b> — просмотр текущих правил (изменение только системным админам).",
                 "",
                 "<b>Активность и рекомендации</b>",
-                "• Бот раз в сутки проверяет Active_Score_14d и присылает предупреждение участнику.",
-                "• Через 7 дней низкой активности участник становится кандидатом; админам приходит уведомление.",
+                "• Шарки раз в сутки проверяет Active_Score_14d и присылает предупреждение участнику.",
+                "• Через 14 дней низкой активности участник становится кандидатом; админам приходит уведомление.",
                 "• /freeze и /unfreeze доступны системным админам; участник также может заморозиться сам.",
                 "• Кандидат — только рекомендация: варн, кик и бан применяет админ вручную.",
                 "",
-                "<b>SP за работу</b>",
+                "<b>SP за раШарки</b>",
                 "Опубликуй файл в научной теме с подписью:",
                 "<code>Автор: @username - статья - 15 SP</code>",
                 "Тип: статья/отрывок (можно «отрезок»). Сумму задаёт админ.",
@@ -216,12 +222,12 @@ async def build_profile_view(session: AsyncSession, tg_user, *, rules: Rules | N
     lines = [
         f"👤 <b>{user_label(user.full_name, user.username)}</b>",
         DIVIDER,
-        field("🧪", "SP", f"{num(user.sp_balance)} на кошельке · {num(user.sp_earned)} заработано"),
-        field("💬", "CP", f"{num(user.cp_balance)} на кошельке · {num(user.cp_earned)} заработано"),
+        field("🧪", "SP", f"{num(user.sp_balance)} на кошельке · {num(user.sp_earned)} зараШаркино"),
+        field("💬", "CP", f"{num(user.cp_balance)} на кошельке · {num(user.cp_earned)} зараШаркино"),
         f"⚖️ {ratio_indicator(user.cp_earned, user.sp_earned)}",
         field("📈", f"Активность за {ACTIVE_DAYS} дней", f"{num(score)} / порог {num(activity_t)}"),
         f"   {bar(score, activity_t)}",
-        field("📝", "Работы", f"статей {user.articles_count}, отрывков {user.excerpts_count}"),
+        field("📝", "РаШарки", f"статей {user.articles_count}, отрывков {user.excerpts_count}"),
         field("📅", "В сообществе с", f"{to_local(user.first_seen_at, settings.timezone):%d.%m.%Y}"),
     ]
 

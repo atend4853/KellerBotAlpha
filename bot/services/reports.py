@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from sqlalchemy import select
@@ -29,11 +29,21 @@ MAX_MESSAGE_LENGTH = 3800
 
 
 @dataclass(slots=True)
+class FirstWorkStats:
+    reminded: int = 0
+    warned: int = 0
+    candidates: int = 0
+    done: int = 0
+
+
+@dataclass(slots=True)
 class ActivityReport:
     overview: ActivityOverview
     admins: list[ActivityEntry]
     total: int
     manual_t: bool
+    first_work: FirstWorkStats = field(default_factory=FirstWorkStats)
+    silence_pinged: int = 0
 
 
 def _entry_line(entry: ActivityEntry) -> str:
@@ -79,11 +89,29 @@ async def collect_activity_report(
         if is_admin_user(user)
     ]
     admins.sort(key=lambda item: (item.score, item.user.id))
+
+    first_work = FirstWorkStats()
+    silence_pinged = 0
+    for user in users:
+        if user.first_work_done_at is not None:
+            first_work.done += 1
+        elif user.first_work_exempt_at is None:
+            if user.first_work_reminded_at is not None:
+                first_work.reminded += 1
+            if user.first_work_warning_at is not None:
+                first_work.warned += 1
+            if user.first_work_candidate_at is not None:
+                first_work.candidates += 1
+        if user.silence_ping_at is not None:
+            silence_pinged += 1
+
     return ActivityReport(
         overview=overview,
         admins=admins,
         total=len(users),
         manual_t=rules.activity_t > 0,
+        first_work=first_work,
+        silence_pinged=silence_pinged,
     )
 
 
@@ -107,7 +135,16 @@ def format_activity_report(report: ActivityReport) -> list[str]:
         ]
     )
 
-    if not (overview.candidates or overview.warned or overview.appealed or overview.low):
+    has_activity = bool(
+        overview.candidates or overview.warned or overview.appealed or overview.low
+    )
+    has_first_work = (
+        report.first_work.reminded
+        or report.first_work.warned
+        or report.first_work.candidates
+        or report.first_work.done
+    )
+    if not has_activity and not has_first_work and report.silence_pinged == 0:
         return [
             header
             + "\n\n🌱 Сейчас нет участников ниже порога активности."
@@ -135,6 +172,24 @@ def format_activity_report(report: ActivityReport) -> list[str]:
         lines += ["", f"🟠 <b>Ниже порога, ещё без предупреждения</b> ({len(overview.low)})"]
         lines += [_entry_line(entry) for entry in overview.low]
 
+    if (
+        report.first_work.reminded
+        or report.first_work.warned
+        or report.first_work.candidates
+        or report.first_work.done
+    ):
+        lines += ["", "🧪 <b>Первая раШарки</b>"]
+        if report.first_work.reminded:
+            lines.append(f"⏳ напоминания: {report.first_work.reminded}")
+        if report.first_work.warned:
+            lines.append(f"📉 предупреждения: {report.first_work.warned}")
+        if report.first_work.candidates:
+            lines.append(f"🚨 кандидаты: {report.first_work.candidates}")
+        if report.first_work.done:
+            lines.append(f"✅ закрыто: {report.first_work.done}")
+    if report.silence_pinged:
+        lines.append(f"🔇 мягкие пинги тишины: {report.silence_pinged}")
+
     lines += ["", f"✅ <b>В норме:</b> {overview.ok}"]
     if overview.paused:
         lines.append(
@@ -150,7 +205,7 @@ def format_activity_report(report: ActivityReport) -> list[str]:
     lines += [
         "",
         hint(
-            "Бот только предупреждает участника и передаёт кандидатов админам. "
+            "Шарки только предупреждает участника и передаёт кандидатов админам. "
             "Кик, бан и варны применяет человек."
         ),
     ]

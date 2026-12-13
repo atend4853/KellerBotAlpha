@@ -641,16 +641,16 @@ async def build_status_card(
         field(
             "💬",
             "CP",
-            f"{num(target.cp_balance)} кошелёк · {num(target.cp_earned)} заработано",
+            f"{num(target.cp_balance)} кошелёк · {num(target.cp_earned)} зараШаркино",
         ),
         field(
             "🧪",
             "SP",
-            f"{num(target.sp_balance)} кошелёк · {num(target.sp_earned)} заработано",
+            f"{num(target.sp_balance)} кошелёк · {num(target.sp_earned)} зараШаркино",
         ),
         field(
             "📝",
-            "Работы",
+            "РаШарки",
             f"статей {target.articles_count}, отрывков {target.excerpts_count}",
         ),
         field("📈", "Активность 14д", f"{num(score)} / порог {num(activity_t)}"),
@@ -876,16 +876,16 @@ async def cmd_grant(message: Message, session: AsyncSession) -> None:
         hint_text = (
             "Плюс учтён в CP-норме; дневные потолки не затронуты."
             if result.currency == "cp"
-            else "Плюс учтён в SP-норме; счётчики работ не меняются."
+            else "Плюс учтён в SP-норме; счётчики раШарки не меняются."
         )
     else:
-        hint_text = "Минус списан только с кошелька: «заработано» и нормы не изменены."
+        hint_text = "Минус списан только с кошелька: «зараШаркино» и нормы не изменены."
     await _done(
         message,
         f"{label} {action}: {num(abs(result.amount))}",
         user_label(target.full_name, target.username),
         field("💰", "Баланс", num(result.balance)),
-        field("📈", "Заработано", num(result.earned)),
+        field("📈", "ЗараШаркино", num(result.earned)),
         hint(hint_text),
     )
 
@@ -1032,7 +1032,7 @@ async def cmd_setpair(message: Message, session: AsyncSession) -> None:
 async def cmd_resetsettings(message: Message, session: AsyncSession) -> None:
     await reset_rules(session)
     await session.commit()
-    await _done(message, "Правила сброшены", hint("Теперь снова работают дефолты из .env."))
+    await _done(message, "Правила сброшены", hint("Теперь снова раШаркиют дефолты из .env."))
 
 
 async def _warn_actor(message: Message, session: AsyncSession) -> User | None:
@@ -1213,7 +1213,7 @@ async def cmd_warnlist(message: Message, session: AsyncSession) -> None:
 
 async def _group_action_user(bot: Bot | None, target: User, *, permanent: bool) -> tuple[bool, str]:
     if bot is None or settings.group_id is None:
-        return False, "Проверь GROUP_ID и доступ бота к группе."
+        return False, "Проверь GROUP_ID и доступ Шарки к группе."
     if is_owner_id(target.tg_id):
         return False, "Системного админа трогать нельзя."
     try:
@@ -1241,7 +1241,7 @@ async def _group_action(message: Message, session: AsyncSession, *, permanent: b
         await _bad(
             message,
             "Не удалось изменить участника",
-            "Проверь, что бот — администратор группы с правом банить. " + escape(err[:180]),
+            "Проверь, что Шарки — администратор группы с правом банить. " + escape(err[:180]),
         )
         return
 
@@ -1329,7 +1329,7 @@ async def build_exclusions_view(session: AsyncSession) -> tuple[str, InlineKeybo
     lines += [
         "",
         hint(
-            "Это рекомендации: бот никого не исключает сам. "
+            "Это рекомендации: Шарки никого не исключает сам. "
             "Варн, кик и бан применяет админ вручную; /forgive снимает предупреждение."
         ),
     ]
@@ -1468,7 +1468,7 @@ async def cmd_adduser(message: Message, session: AsyncSession) -> None:
         await _bad(
             message,
             "Не удалось найти участника",
-            "Ответь на сообщение, укажи idTelegram или @username, доступный боту.",
+            "Ответь на сообщение, укажи idTelegram или @username, доступный Шарки.",
         )
         return
 

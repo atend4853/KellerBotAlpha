@@ -101,7 +101,7 @@ async def setup_bot_commands(bot: Bot) -> None:
             )
         except Exception:
             logger.warning(
-                "Не удалось обновить админ-меню для %s: возможно, чат с ботом ещё не открыт",
+                "Не удалось обновить админ-меню для %s: возможно, чат с Шарки ещё не открыт",
                 admin_id,
             )
 
@@ -113,7 +113,7 @@ async def setup_bot_commands(bot: Bot) -> None:
             )
         except Exception:
             logger.warning(
-                "Не удалось обновить меню владельца для %s: чат с ботом ещё не открыт",
+                "Не удалось обновить меню владельца для %s: чат с Шарки ещё не открыт",
                 owner_id,
             )
 
@@ -154,9 +154,9 @@ async def main() -> None:
 
     try:
         await setup_bot_commands(bot)
-        logger.info("Меню команд обновлено")
+        logger.info("Меню команд Шарки обновлено")
 
-        logger.info("Бот запущен, слушаю Telegram...")
+        logger.info("Шарки запущен, слушаю Telegram...")
         await dp.start_polling(bot)
     finally:
         activity_task.cancel()
@@ -164,7 +164,7 @@ async def main() -> None:
             await activity_task
         await bot.session.close()
         await close_db()
-        logger.info("Бот остановлен, соединения закрыты")
+        logger.info("Шарки остановлен, соединения закрыты")
 
 
 if __name__ == "__main__":

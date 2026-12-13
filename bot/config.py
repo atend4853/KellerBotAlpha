@@ -1,4 +1,4 @@
-"""Настройки бота. Значения читаются из .env (см. .env)."""
+"""Настройки Шарки. Значения читаются из .env (см. .env)."""
 
 from __future__ import annotations
 
@@ -122,5 +122,5 @@ def is_admin_id(tg_id: int) -> bool:
 
 
 def is_owner_id(tg_id: int) -> bool:
-    """Владелец: может менять правила бота."""
+    """Владелец: может менять правила Шарки."""
     return tg_id in settings.owner_ids
