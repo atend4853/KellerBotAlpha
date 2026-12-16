@@ -1,11 +1,13 @@
-"""Варны с сроком действия и список кандидатов на исключение."""
+"""Варны со сроком действия, апелляции и список кандидатов на исключение."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from html import escape
 
-from sqlalchemy import func, select
+from aiogram import Bot
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.config import settings
@@ -16,9 +18,19 @@ from bot.database.models import (
     WarnRecord,
     utcnow,
 )
+from bot.keyboards import warn_appeal_actions
+from bot.services.notify import send_to_admins
+from bot.services.timeutils import to_local
+from bot.ui import DIVIDER, user_label
 
 WARN_LIMIT = 3
 WARN_LIFETIME = timedelta(days=settings.warn_lifetime_days)
+
+# Статусы апелляции на конкретный варн.
+APPEAL_PENDING = "pending"
+APPEAL_ACCEPTED = "accepted"
+APPEAL_DECLINED = "declined"
+APPEAL_EXPIRED = "expired"
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,6 +38,14 @@ class WarnResult:
     before: int
     after: int
     crossed: bool
+
+
+@dataclass(frozen=True, slots=True)
+class WarnAppeal:
+    """Апелляция вместе с участником, который её подал."""
+
+    record: WarnRecord
+    user: User
 
 
 def crossed_limit(before: int, after: int) -> bool:
@@ -71,6 +91,16 @@ async def _active_records(
     )
 
 
+async def active_warn_records(
+    session: AsyncSession,
+    user: User,
+    *,
+    now: datetime | None = None,
+) -> list[WarnRecord]:
+    """Активные варны участника в порядке выдачи."""
+    return await _active_records(session, user.id, now or utcnow())
+
+
 async def sync_warn_count(
     session: AsyncSession,
     user: User,
@@ -90,6 +120,161 @@ async def sync_warn_count(
         user.warning_reason = None
     await session.flush()
     return len(active)
+
+
+async def pending_warn_appeals(
+    session: AsyncSession,
+    *,
+    now: datetime | None = None,
+) -> list[WarnAppeal]:
+    """Все апелляции на варны, ожидающие решения админа."""
+    now = now or utcnow()
+    rows = (
+        await session.execute(
+            select(WarnRecord, User)
+            .join(User, User.id == WarnRecord.user_id)
+            .where(
+                WarnRecord.appeal_status == APPEAL_PENDING,
+                WarnRecord.revoked_at.is_(None),
+                WarnRecord.expires_at > now,
+            )
+            .order_by(WarnRecord.appeal_requested_at, WarnRecord.id)
+        )
+    ).all()
+    return [WarnAppeal(record=record, user=user) for record, user in rows]
+
+
+async def pending_warn_appeals_for_user(
+    session: AsyncSession,
+    user: User,
+    *,
+    now: datetime | None = None,
+) -> list[WarnRecord]:
+    """Активные апелляции конкретного участника."""
+    now = now or utcnow()
+    return list(
+        (
+            await session.scalars(
+                select(WarnRecord)
+                .where(
+                    WarnRecord.user_id == user.id,
+                    WarnRecord.appeal_status == APPEAL_PENDING,
+                    WarnRecord.revoked_at.is_(None),
+                    WarnRecord.expires_at > now,
+                )
+                .order_by(WarnRecord.appeal_requested_at, WarnRecord.id)
+            )
+        ).all()
+    )
+
+
+def _resolve_appeal(
+    record: WarnRecord,
+    *,
+    status: str,
+    actor_id: int | None,
+    now: datetime,
+) -> None:
+    record.appeal_status = status
+    record.appeal_resolved_at = now
+    record.appeal_resolved_by_id = actor_id
+
+
+def warn_appeal_admin_text(user: User, record: WarnRecord) -> str:
+    """Текст уведомления админам о новой апелляции на варн."""
+    ref = f"@{user.username}" if user.username else f"id{user.tg_id}"
+    created = to_local(record.created_at, settings.timezone)
+    expires = to_local(record.expires_at, settings.timezone)
+    reason = escape((record.reason or "не указана").strip())
+    appeal = escape((record.appeal_text or "не указана").strip())
+    return "\n".join(
+        [
+            "📝 <b>Апелляция на варн</b>",
+            DIVIDER,
+            f"👤 {user_label(user.full_name, user.username)} · <code>{escape(ref)}</code>",
+            f"⚠️ Варн <code>#{record.id}</code> от {created:%d.%m.%Y} · до {expires:%d.%m.%Y}",
+            f"📝 Причина варна: {reason}",
+            f"💬 Апелляция: {appeal}",
+            "",
+            "Решение за админом: снять варн или отклонить апелляцию.",
+        ]
+    )
+
+
+async def submit_warn_appeal(
+    session: AsyncSession,
+    *,
+    target: User,
+    warn_id: int,
+    text: str,
+    bot: Bot | None = None,
+    now: datetime | None = None,
+) -> tuple[WarnRecord, int]:
+    """Сохраняет апелляцию на варн и уведомляет админов.
+
+    Возвращает запись варна и число доставленных уведомлений.
+    """
+    now = now or utcnow()
+    record = await session.get(WarnRecord, warn_id)
+    if record is None or record.user_id != target.id:
+        raise ValueError("Варн не найден")
+    if record.revoked_at is not None or record.expires_at <= now:
+        raise ValueError("Этот варн уже неактивен")
+    if record.appeal_status == APPEAL_PENDING:
+        raise ValueError("Апелляция на этот варн уже подана")
+    if record.appeal_requested_at is not None:
+        raise ValueError("Апелляция на этот варн уже рассмотрена")
+
+    cleaned = text.strip()
+    if len(cleaned) < 5:
+        raise ValueError("Опиши причину хотя бы одним предложением")
+
+    record.appeal_text = cleaned[:1000]
+    record.appeal_requested_at = now
+    record.appeal_resolved_at = None
+    record.appeal_resolved_by_id = None
+    record.appeal_status = APPEAL_PENDING
+    await session.flush()
+
+    delivered = await send_to_admins(
+        bot,
+        warn_appeal_admin_text(target, record),
+        markup=warn_appeal_actions(record.id),
+    )
+    return record, delivered
+
+
+async def decline_warn_appeal(
+    session: AsyncSession,
+    *,
+    record: WarnRecord,
+    actor: User,
+    now: datetime | None = None,
+) -> None:
+    """Закрывает апелляцию без снятия варна."""
+    now = now or utcnow()
+    if record.appeal_status != APPEAL_PENDING:
+        raise ValueError("Активной апелляции на этот варн нет")
+    _resolve_appeal(record, status=APPEAL_DECLINED, actor_id=actor.id, now=now)
+    await session.flush()
+
+
+async def expire_warn_appeals(
+    session: AsyncSession,
+    *,
+    now: datetime | None = None,
+) -> int:
+    """Помечает апелляции на истёкшие варны как expired."""
+    now = now or utcnow()
+    result = await session.execute(
+        update(WarnRecord)
+        .where(
+            WarnRecord.appeal_status == APPEAL_PENDING,
+            WarnRecord.expires_at <= now,
+        )
+        .values(appeal_status=APPEAL_EXPIRED, appeal_resolved_at=now)
+    )
+    return int(result.rowcount or 0)
 
 
 def _log_change(
@@ -163,14 +348,25 @@ async def revoke_warn(
     *,
     target: User,
     actor: User,
+    warn_id: int | None = None,
     now: datetime | None = None,
 ) -> WarnResult:
+    """Снимает конкретный активный варн или самый свежий."""
     now = now or utcnow()
     before = await sync_warn_count(session, target, now=now)
     active = await _active_records(session, target.id, now)
-    if active:
-        newest = max(active, key=lambda record: (record.created_at, record.id))
-        newest.revoked_at = now
+    record: WarnRecord | None = None
+    if warn_id is not None:
+        record = next((item for item in active if item.id == warn_id), None)
+        if record is None:
+            raise ValueError("Активный варн не найден")
+    elif active:
+        record = max(active, key=lambda item: (item.created_at, item.id))
+
+    if record is not None:
+        record.revoked_at = now
+        if record.appeal_status == APPEAL_PENDING:
+            _resolve_appeal(record, status=APPEAL_ACCEPTED, actor_id=actor.id, now=now)
         await session.flush()
     after = await sync_warn_count(session, target, now=now)
     if after != before:
@@ -209,6 +405,8 @@ async def set_warns(
         active.sort(key=lambda record: (record.created_at, record.id), reverse=True)
         for record in active[: before - after_requested]:
             record.revoked_at = now
+            if record.appeal_status == APPEAL_PENDING:
+                _resolve_appeal(record, status=APPEAL_ACCEPTED, actor_id=actor.id, now=now)
 
     await session.flush()
     after = await sync_warn_count(session, target, now=now)

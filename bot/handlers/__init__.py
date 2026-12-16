@@ -1,4 +1,4 @@
-"""ОбраШаркичики команд и событий."""
+"""Обработчики команд и событий."""
 
 from bot.handlers.admin import router as admin_router
 from bot.handlers.commands import router as commands_router

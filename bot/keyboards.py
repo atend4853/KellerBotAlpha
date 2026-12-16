@@ -76,6 +76,52 @@ def docs_menu(*, admin: bool, owner: bool) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def warn_appeal_actions(record_id: int) -> InlineKeyboardMarkup:
+    """Кнопки решения по апелляции на варн для админа."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            _row(
+                InlineKeyboardButton(
+                    text="✅ Снять варн",
+                    callback_data=f"warn:resolve:{record_id}:accept",
+                ),
+                InlineKeyboardButton(
+                    text="❌ Отклонить",
+                    callback_data=f"warn:resolve:{record_id}:decline",
+                ),
+            )
+        ]
+    )
+
+
+def warn_choice(
+    items: list[tuple[int, str]],
+    *,
+    include_activity: bool = False,
+) -> InlineKeyboardMarkup:
+    """Список активных варнов участника для подачи апелляции."""
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=f"⚠️ #{warn_id} · {label[:32]}",
+                callback_data=f"warn:appeal:{warn_id}",
+            )
+        ]
+        for warn_id, label in items
+    ]
+    if include_activity:
+        rows.append(
+            _row(
+                InlineKeyboardButton(
+                    text="📉 Апелляция по активности",
+                    callback_data="life:appeal",
+                )
+            )
+        )
+    rows.append(_row(InlineKeyboardButton(text="🏠 Меню", callback_data="nav:menu")))
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 def user_actions(tg_id: int, *, owner_view: bool) -> InlineKeyboardMarkup:
     rows = [
         _row(

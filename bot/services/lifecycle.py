@@ -31,6 +31,7 @@ from bot.services.rules import Rules, get_rules
 from bot.services.state import get_setting, set_setting
 from bot.services.timeutils import to_local
 from bot.services.users import is_frozen_now
+from bot.services.warns import expire_warn_appeals
 from bot.ui import DIVIDER, hint, num, user_label
 
 logger = logging.getLogger(__name__)
@@ -107,7 +108,7 @@ def _clear_first_work(user: User) -> None:
 
 
 def _shift_first_work_timers(user: User, delta: timedelta) -> None:
-    """Сдвигает дедлайны закона первой научной раШарки на delta."""
+    """Сдвигает дедлайны закона первой научной работы на delta."""
     if user.first_work_due_at is not None:
         user.first_work_due_at = user.first_work_due_at + delta
     if user.first_work_deadline is not None:
@@ -160,7 +161,7 @@ def _shift_deadlines_for_downtime(users: list[User], delta: timedelta) -> int:
 
 
 def _reset_first_work(user: User, now: datetime) -> None:
-    """Дает новую отсрочку закона первой раШарки (используется при /forgive)."""
+    """Дает новую отсрочку закона первой работы (используется при /forgive)."""
     user.first_work_due_at = now + timedelta(days=FIRST_WORK_DUE_DAYS)
     user.first_work_deadline = user.first_work_due_at + timedelta(
         days=FIRST_WORK_GRACE_DAYS
@@ -169,7 +170,7 @@ def _reset_first_work(user: User, now: datetime) -> None:
 
 
 def _maybe_complete_first_work(user: User, now: datetime) -> bool:
-    """Если у пользователя >= 3 SP, закрывает требование первой раШарки."""
+    """Если у пользователя >= 3 SP, закрывает требование первой работы."""
     if user.first_work_done_at is None and user.sp_earned >= 3:
         user.first_work_done_at = now
         _clear_first_work(user)
@@ -178,7 +179,7 @@ def _maybe_complete_first_work(user: User, now: datetime) -> bool:
 
 
 def first_work_reminder_at(user: User) -> datetime | None:
-    """Дата, с которой напоминание о первой раШарки становится due."""
+    """Дата, с которой напоминание о первой работе становится due."""
     due = user.first_work_due_at
     if due is None:
         return None
@@ -250,8 +251,8 @@ def _warning_text(score: float, threshold: float, *, now: datetime) -> str:
             f"Норма не выполнена. Срок до следующей проверки: <b>{to_local(deadline, settings.timezone):%d.%m.%Y}</b>.",
             "",
             "Что можно сделать:",
-            "• вернуться к общению и/или опубликовать раШарки;",
-            "• /appeal — апелляция, если была уважительная причина;",
+            "• вернуться к общению и/или опубликовать работу;",
+            "• /appeal — апелляция по активности или на конкретный варн;",
             f"• /freeze — бесплатная заморозка на {FREEZE_MIN_DAYS}–{FREEZE_MAX_DAYS} дней.",
             "",
             hint("Шарки никого не исключает автоматически: решение принимает администрация."),
@@ -291,13 +292,13 @@ def _candidate_admin_text(user: User, score: float, threshold: float) -> str:
 def _first_work_reminder_text(user: User) -> str:
     return "\n".join(
         [
-            "🔍 <b>Напоминание: первая научная раШарки</b>",
+            "🔍 <b>Напоминание: первая научная работа</b>",
             DIVIDER,
             f"👤 {user_label(user.full_name, user.username)}",
-            "Закон первой раШарки ещё не выполнен.",
-            f"Нужно опубликовать раШарки на 3 SP до {to_local(user.first_work_due_at or utcnow(), settings.timezone):%d.%m.%Y}.",
+            "Закон первой работы ещё не выполнен.",
+            f"Нужно опубликовать работу на 3 SP до {to_local(user.first_work_due_at or utcnow(), settings.timezone):%d.%m.%Y}.",
             "",
-            "Опубликованная раШарки считается: подпись на файле в научной теме с суммой SP >= 3.",
+            "Опубликованная работа считается: подпись на файле в научной теме с суммой SP >= 3.",
             hint("Шарки никого не исключает автоматически."),
         ]
     )
@@ -307,13 +308,13 @@ def _first_work_warning_text(user: User) -> str:
     deadline = to_local(user.first_work_deadline or utcnow(), settings.timezone)
     return "\n".join(
         [
-            "⚠️ <b>Первая научная раШарки не выполнена</b>",
+            "⚠️ <b>Первая научная работа не выполнена</b>",
             DIVIDER,
             f"👤 {user_label(user.full_name, user.username)}",
-            "Срок для первой раШарки ещё не наступил.",
+            "Срок для первой работы ещё не наступил.",
             f"Контрольный срок: <b>{deadline:%d.%m.%Y}</b>.",
             "",
-            "Опубликованная раШарки считается: подпись на файле в научной теме с суммой SP >= 3.",
+            "Опубликованная работа считается: подпись на файле в научной теме с суммой SP >= 3.",
             hint("Вопрос передан администрации: /status, /forgive, /kick, /ban."),
         ]
     )
@@ -323,10 +324,10 @@ def _first_work_candidate_admin_text(user: User) -> str:
     ref = f"@{user.username}" if user.username else f"id{user.tg_id}"
     return "\n".join(
         [
-            "🚨 <b>Кандидат на первую раШарки</b>",
+            "🚨 <b>Кандидат на первую работу</b>",
             DIVIDER,
             f"👤 {user_label(user.full_name, user.username)} · <code>{escape(ref)}</code>",
-            "Первая раШарки не сдана: меньше 3 SP зараШаркино за всё время.",
+            "Первая работа не сдана: меньше 3 SP заработано за всё время.",
             "",
             "Решение за админом: /status, /forgive, /kick, /ban, /deluser.",
         ]
@@ -342,7 +343,7 @@ def _silence_ping_text(user: User, threshold: float) -> str:
             f"👤 {user_label(user.full_name, user.username)}",
             f"Давно не было оплаченных сообщений. Активность за {ACTIVE_DAYS} дней: <b>{num(score)}</b> · порог <b>{num(threshold)}</b>.",
             "",
-            "Если хочешь сохранить норму — напиши что-нибудь или опубликуй раШарки.",
+            "Если хочешь сохранить норму — напиши что-нибудь или опубликуй работу.",
             hint("Шарки не исключает автоматически."),
         ]
     )
@@ -464,6 +465,7 @@ async def run_daily_activity_check(
     activity_warned = await run_activity_checks(session, bot, now=now)
     first_work_warned = await run_first_work_checks(session, bot, now=now)
     await run_silence_checks(session, bot, now=now)
+    await expire_warn_appeals(session, now=now)
     all_warned = activity_warned + first_work_warned
     if all_warned:
         await send_admin_digest(bot, all_warned)
@@ -493,7 +495,7 @@ async def send_admin_digest(bot: Bot | None, warnings: list[AdminWarning]) -> in
         else:
             line = (
                 f"• {user_label(user.full_name, user.username)} — "
-                f"первая раШарки не сдана, "
+                f"первая работа не сдана, "
                 f"срок до {to_local(warning.deadline, settings.timezone):%d.%m.%Y}"
             )
         lines.append(line)
@@ -511,7 +513,7 @@ async def run_first_work_checks(
     *,
     now: datetime | None = None,
 ) -> list[AdminWarning]:
-    """Проверяет закон первой научной раШарки. Возвращает предупреждения для админов."""
+    """Проверяет закон первой научной работы. Возвращает предупреждения для админов."""
     now = now or utcnow()
     rules = await get_rules(session)
     users = (await session.scalars(select(User).order_by(User.id))).all()
@@ -657,7 +659,7 @@ async def freeze_user(
     user.activity_grace_until = user.frozen_until + timedelta(days=ADAPTATION_DAYS)
     _clear_warning(user)
     _clear_appeal(user)
-    # Сдвигаем таймеры закона первой научной раШарки на срок заморозки + адаптация.
+    # Сдвигаем таймеры закона первой научной работы на срок заморозки + адаптация.
     _shift_first_work_timers(user, timedelta(days=days + ADAPTATION_DAYS))
     await session.flush()
     return user.frozen_until
@@ -781,22 +783,22 @@ def activity_status_lines(
             f"{to_local(user.appeal_requested_at, settings.timezone):%d.%m.%Y}"
         )
     if user.first_work_done_at is not None:
-        lines.append("✅ первая научная раШарки закрыта")
+        lines.append("✅ первая научная работа закрыта")
     if user.first_work_candidate_at is not None:
         lines.append(
-            "🚨 кандидат на первую раШарки "
+            "🚨 кандидат на первую работу "
             f"(с {to_local(user.first_work_candidate_at, settings.timezone):%d.%m.%Y})"
         )
     elif user.first_work_warning_at is not None:
         deadline = user.first_work_deadline
         if deadline is not None:
             lines.append(
-                "📉 предупреждение о первой раШарки до "
+                "📉 предупреждение о первой работе до "
                 f"{to_local(deadline, settings.timezone):%d.%m.%Y}"
             )
     elif user.first_work_due_at is not None and user.first_work_reminded_at is None:
         lines.append(
-            "⏳ первая раШарки: напоминание к "
+            "⏳ первая работа: напоминание к "
             f"{to_local(first_work_reminder_at(user) or utcnow(), settings.timezone):%d.%m.%Y}, "
             f"срок {to_local(user.first_work_deadline or utcnow(), settings.timezone):%d.%m.%Y}"
         )

@@ -178,7 +178,7 @@ def format_activity_report(report: ActivityReport) -> list[str]:
         or report.first_work.candidates
         or report.first_work.done
     ):
-        lines += ["", "🧪 <b>Первая раШарки</b>"]
+        lines += ["", "🧪 <b>Первая работа</b>"]
         if report.first_work.reminded:
             lines.append(f"⏳ напоминания: {report.first_work.reminded}")
         if report.first_work.warned:

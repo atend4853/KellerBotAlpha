@@ -1,4 +1,4 @@
-"""Мидлвари, общие для всех обраШаркичиков."""
+"""Мидлвари, общие для всех обработчиков."""
 
 from bot.middlewares.db import DbSessionMiddleware
 

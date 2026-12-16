@@ -37,12 +37,12 @@ async def cmd_start(message: Message, session: AsyncSession) -> None:
         field(
             "🧪",
             "SP",
-            f"{num(user.sp_balance)} на кошельке · {num(user.sp_earned)} зараШаркино",
+            f"{num(user.sp_balance)} на кошельке · {num(user.sp_earned)} заработано",
         ),
         field(
             "💬",
             "CP",
-            f"{num(user.cp_balance)} на кошельке · {num(user.cp_earned)} зараШаркино",
+            f"{num(user.cp_balance)} на кошельке · {num(user.cp_earned)} заработано",
         ),
         field("📈", "Активность за 14 дней", num(user.active_score_14d)),
     ]

@@ -79,7 +79,7 @@ class User(Base):
     appeal_text: Mapped[str | None] = mapped_column(Text)
     freeze_used_at: Mapped[datetime | None] = mapped_column(DateTime)
 
-    # --- Закон первой научной раШарки ---
+    # --- Закон первой научной работы ---
     first_work_due_at: Mapped[datetime | None] = mapped_column(DateTime)
     first_work_reminded_at: Mapped[datetime | None] = mapped_column(DateTime)
     first_work_warning_at: Mapped[datetime | None] = mapped_column(DateTime)
@@ -181,6 +181,15 @@ class WarnRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     expires_at: Mapped[datetime] = mapped_column(DateTime)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+    # --- Апелляция на конкретный варн ---
+    appeal_text: Mapped[str | None] = mapped_column(Text)
+    appeal_requested_at: Mapped[datetime | None] = mapped_column(DateTime)
+    appeal_resolved_at: Mapped[datetime | None] = mapped_column(DateTime)
+    appeal_resolved_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    appeal_status: Mapped[str | None] = mapped_column(String(16))
 
 
 class ChatMessage(Base):

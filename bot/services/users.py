@@ -44,7 +44,7 @@ async def get_or_create_user(
         if user.is_frozen and user.frozen_until is not None and user.frozen_until <= now:
             user.is_frozen = False
             user.frozen_until = None
-        # Пользователь без таймера закона первой раШарки: выставляем его
+        # Пользователь без таймера закона первой работы: выставляем его
         # для обычных участников (админы всегда исключены).
         if not user.is_admin and user.first_work_due_at is None and user.first_work_exempt_at is None:
             user.first_work_due_at = user.first_seen_at + timedelta(days=FIRST_WORK_DUE_DAYS)

@@ -28,7 +28,12 @@ from bot.services.lifecycle import (
 from bot.services.rules import Rules, get_rules
 from bot.services.timeutils import to_local
 from bot.services.users import get_or_create_user, is_frozen_now
-from bot.services.warns import WARN_LIFETIME, WARN_LIMIT, sync_warn_count
+from bot.services.warns import (
+    WARN_LIFETIME,
+    WARN_LIMIT,
+    pending_warn_appeals_for_user,
+    sync_warn_count,
+)
 from bot.ui import DIVIDER, bar, field, hint, num, ratio_indicator, user_label
 
 router = Router(name="commands")
@@ -48,15 +53,15 @@ def build_help_text(rules: Rules, *, admin: bool, owner: bool) -> str:
         "👤 /profile — профиль, баллы, активность и статусы",
         "📊 /stats — CP за сегодня и прогресс активности",
         "🙏 /thanks — ответом на сообщение: +0.5 CP автору",
-        "📝 /appeal — апелляция, если есть предупреждение",
+        "📝 /appeal — апелляция по активности или на конкретный варн",
         f"❄️ /freeze [дни] — бесплатная заморозка на {FREEZE_MIN_DAYS}–{FREEZE_MAX_DAYS} дней",
         "📘 /docs — подробная документация по ролям",
         "🧭 /help — этот мини-гайд",
         "",
-        "<b>Как зараШаркить баллы</b>",
+        "<b>Как заработать баллы</b>",
         f"• 💬 Сообщения от {rules.min_message_chars} символов, кулдаун {rules.cooldown_seconds} сек.",
         f"• 🧠/🔥 и /thanks — соцбонусы до {num(rules.social_daily_cap)} CP в сутки.",
-        "• 🧪 SP начисляет админ за раШарки в научной теме.",
+        "• 🧪 SP начисляет админ за работу в научной теме.",
         "",
         hint(
             f"Норма участия — активность за {ACTIVE_DAYS} дней. Сейчас порог T "
@@ -69,13 +74,13 @@ def build_help_text(rules: Rules, *, admin: bool, owner: bool) -> str:
             "",
             "<b>⚙️ Админы</b>",
             "Используй кнопки в /status, /users, /warnlist, /exclusions, /settings.",
-            "Команды: /report, /status @user, /grant cp|sp @user ±N, /warn, /unwarn, /setwarns, /clearwarns, /forgive, /adduser, /deluser, /kick, /ban, /audit.",
+            "Команды: /report, /status @user, /grant cp|sp @user ±N, /warn, /unwarn, /setwarns, /clearwarns, /warnappeals, /forgive, /adduser, /deluser, /kick, /ban, /audit.",
         ]
     if owner:
         lines += [
             "",
             "<b>🔐 Системные админы</b>",
-            "В /settings есть кнопки для изменения правил. Команды /setactivity, /setimmunity, /freeze, /unfreeze, /renewimmunity тоже раШаркиют.",
+            "В /settings есть кнопки для изменения правил. Команды /setactivity, /setimmunity, /freeze, /unfreeze, /renewimmunity тоже работают.",
             "💾 /backup — копия базы придёт в личные сообщения.",
         ]
     return "\n".join(lines)
@@ -88,10 +93,10 @@ def build_docs_text(section: str, rules: Rules, *, admin: bool, owner: bool) -> 
                 "📘 <b>Документация: участники</b>",
                 DIVIDER,
                 "🚀 <b>/start</b> — регистрация, главное меню, быстрые кнопки.",
-                "👤 <b>/profile</b> — кошелёк и «зараШаркино» SP/CP, активность 14д, индикатор SP/CP, статусы.",
+                "👤 <b>/profile</b> — кошелёк и «заработано» SP/CP, активность 14д, индикатор SP/CP, статусы.",
                 "📊 <b>/stats</b> — прогресс за сегодня и активность за 14 дней.",
                 "🙏 <b>/thanks</b> — ответь на сообщение участника, автор получит +0.5 CP (лимиты пары).",
-                "📝 <b>/appeal</b> — апелляция по предупреждению; админы получают уведомление.",
+                "📝 <b>/appeal</b> — апелляция по предупреждению активности или на конкретный варн; админы получают уведомление.",
                 f"❄️ <b>/freeze [дни]</b> — заморозка на {FREEZE_MIN_DAYS}–{FREEZE_MAX_DAYS} дней, 1 раз в {FREEZE_COOLDOWN_DAYS} дней.",
                 "🧭 <b>/help</b> — короткий гайд. <b>/docs</b> — эта документация.",
                 "",
@@ -104,9 +109,9 @@ def build_docs_text(section: str, rules: Rules, *, admin: bool, owner: bool) -> 
                 "<b>Жизненный цикл</b>",
                 f"• 🛡 Иммунитет новичка — {rules.immunity_days} дней после регистрации.",
                 f"• 📉 Ниже порога — предупреждение и {WARNING_DAYS} дней на восстановление.",
-                "• 📝 Если не успел — /appeal или /freeze; окончательное решение принимает админ.",
+                "• 📝 Если не успел — /appeal (по активности или на варн) или /freeze; окончательное решение принимает админ.",
                 f"• ❄️ После заморозки — {ADAPTATION_DAYS} дней адаптации без проверки.",
-                "• 🔍 Закон первой научной раШарки: напоминание на 21-й день, предупреждение на 30-й, кандидат на 37-й. Нужно ≥ 3 SP.",
+                "• 🔍 Закон первой научной работы: напоминание на 21-й день, предупреждение на 30-й, кандидат на 37-й. Нужно ≥ 3 SP.",
                 "• 🔇 Мягкий пинг тишины: 6 дней без оплаченных сообщений, один пинг на период.",
                 "",
                 "<b>Индикатор SP/CP</b>",
@@ -118,6 +123,8 @@ def build_docs_text(section: str, rules: Rules, *, admin: bool, owner: bool) -> 
                 "<b>Варны</b>",
                 f"• Выдаёт админ вручную; варн живёт {WARN_LIFETIME.days} дней.",
                 f"• Больше {WARN_LIMIT} активных варнов — кандидат на исключение.",
+                "• /appeal — выбери активный варн и опиши, почему его стоит снять.",
+                "• Одна апелляция на варн; админы получают уведомление в ЛС.",
                 "",
                 hint("Кнопки под сообщениями позволяют открыть профиль, статистику и документацию без ввода команд."),
             ]
@@ -131,12 +138,13 @@ def build_docs_text(section: str, rules: Rules, *, admin: bool, owner: bool) -> 
                 "🚨 <b>/exclusions</b> — кандидаты по активности и по варнам.",
                 "👥 <b>/users</b> — список участников с пагинацией и быстрым поиском.",
                 "🔎 <b>/status @user</b> — карточка участника и кнопки действий.",
-                "🎁 <b>/grant cp|sp @user ±N [причина]</b> — плюс в «зараШаркино», минус только с кошелька.",
+                "🎁 <b>/grant cp|sp @user ±N [причина]</b> — плюс в «заработано», минус только с кошелька.",
                 "✅ <b>/forgive @user</b> — снять предупреждение/кандидата и дать 7 дней адаптации.",
                 (
                     f"⚠️ <b>/warn /unwarn /setwarns /clearwarns</b> — варны на "
                     f"{WARN_LIFETIME.days} дней, порог > {WARN_LIMIT}."
                 ),
+                "📝 <b>/warnappeals</b> — апелляции на варны: снять варн или отклонить; кнопки есть и в уведомлении.",
                 "🚫 <b>/kick @user</b> — удалить из группы; 🔒 <b>/ban @user</b> — запретить возврат.",
                 "➕ <b>/adduser</b> / 🗑 <b>/deluser</b> — управление записью в БД.",
                 "📜 <b>/audit [user] [kind] [days]</b> — журнал операций: фильтры по участнику, типу, периоду; пагинация.",
@@ -148,7 +156,7 @@ def build_docs_text(section: str, rules: Rules, *, admin: bool, owner: bool) -> 
                 "• /freeze и /unfreeze доступны системным админам; участник также может заморозиться сам.",
                 "• Кандидат — только рекомендация: варн, кик и бан применяет админ вручную.",
                 "",
-                "<b>SP за раШарки</b>",
+                "<b>SP за работы</b>",
                 "Опубликуй файл в научной теме с подписью:",
                 "<code>Автор: @username - статья - 15 SP</code>",
                 "Тип: статья/отрывок (можно «отрезок»). Сумму задаёт админ.",
@@ -222,12 +230,12 @@ async def build_profile_view(session: AsyncSession, tg_user, *, rules: Rules | N
     lines = [
         f"👤 <b>{user_label(user.full_name, user.username)}</b>",
         DIVIDER,
-        field("🧪", "SP", f"{num(user.sp_balance)} на кошельке · {num(user.sp_earned)} зараШаркино"),
-        field("💬", "CP", f"{num(user.cp_balance)} на кошельке · {num(user.cp_earned)} зараШаркино"),
+        field("🧪", "SP", f"{num(user.sp_balance)} на кошельке · {num(user.sp_earned)} заработано"),
+        field("💬", "CP", f"{num(user.cp_balance)} на кошельке · {num(user.cp_earned)} заработано"),
         f"⚖️ {ratio_indicator(user.cp_earned, user.sp_earned)}",
         field("📈", f"Активность за {ACTIVE_DAYS} дней", f"{num(score)} / порог {num(activity_t)}"),
         f"   {bar(score, activity_t)}",
-        field("📝", "РаШарки", f"статей {user.articles_count}, отрывков {user.excerpts_count}"),
+        field("📝", "Работы", f"статей {user.articles_count}, отрывков {user.excerpts_count}"),
         field("📅", "В сообществе с", f"{to_local(user.first_seen_at, settings.timezone):%d.%m.%Y}"),
     ]
 
@@ -258,6 +266,14 @@ async def build_profile_view(session: AsyncSession, tg_user, *, rules: Rules | N
         statuses.append(f"⚠️ варнов: {warns}")
     if warns > WARN_LIMIT:
         statuses.append("🚨 кандидат на исключение по варнам")
+    for record in await pending_warn_appeals_for_user(session, user, now=now):
+        requested = record.appeal_requested_at
+        when = (
+            f" от {to_local(requested, settings.timezone):%d.%m.%Y}"
+            if requested is not None
+            else ""
+        )
+        statuses.append(f"📝 апелляция на варн #{record.id}{when}")
     statuses += activity_status_lines(
         user,
         score=score,
@@ -286,7 +302,7 @@ async def build_profile_view(session: AsyncSession, tg_user, *, rules: Rules | N
         ),
         hint(
             f"Варны — отдельный ручной инструмент: {WARN_LIFETIME.days} дней, "
-            f"порог — больше {WARN_LIMIT}."
+            f"порог — больше {WARN_LIMIT}. /appeal — апелляция на конкретный варн."
         ),
     ]
     return "\n".join(lines), back_to_menu()

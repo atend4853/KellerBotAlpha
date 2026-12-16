@@ -344,7 +344,7 @@ async def get_window_totals(
     start: datetime,
     end: datetime,
 ) -> tuple[float, float]:
-    """Возвращает (зараШаркино CP, зараШаркино SP) за явное окно [start, end)."""
+    """Возвращает (заработано CP, заработано SP) за явное окно [start, end)."""
     cp = await _cp_sum(session, user.id, CP_EARN_KINDS, start, end)
     sp = float(
         await session.scalar(
@@ -398,7 +398,7 @@ async def get_activity_counts_map(
     start: datetime,
     end: datetime,
 ) -> dict[int, tuple[int, int]]:
-    """Число платных сообщений и реальных раШарки (SP_AWARD) за окно."""
+    """Число платных сообщений и реальных работ (SP_AWARD) за окно."""
     stmt = (
         select(Operation.user_id, Operation.kind, func.count(Operation.id))
         .where(

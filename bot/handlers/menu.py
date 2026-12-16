@@ -12,16 +12,18 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.config import is_admin_id, is_owner_id
-from bot.database.models import User, utcnow
+from bot.database.models import User, WarnRecord, utcnow
 from bot.handlers.admin import (
+    SETTING_PROMPTS,
     FindState,
     SettingState,
-    SETTING_PROMPTS,
     _group_action_user,
     _notify_exclusion,
     _settings_view,
     build_status_card,
     build_users_page,
+    build_warn_appeals_view,
+    build_warnlist_view,
     send_db_backup,
 )
 from bot.handlers.commands import (
@@ -32,9 +34,16 @@ from bot.handlers.commands import (
 )
 from bot.keyboards import cancel_keyboard, confirm_action, docs_menu, main_menu
 from bot.services.grants import grant_points
+from bot.services.notify import send_message
 from bot.services.reports import build_activity_report
 from bot.services.rules import get_rules, reset_rules, update_rule
-from bot.services.warns import add_warn, clear_warns, revoke_warn
+from bot.services.warns import (
+    APPEAL_PENDING,
+    add_warn,
+    clear_warns,
+    decline_warn_appeal,
+    revoke_warn,
+)
 from bot.ui import DIVIDER, hint
 
 router = Router(name="menu")
@@ -69,7 +78,7 @@ async def on_menu(callback: CallbackQuery, session: AsyncSession, state: FSMCont
     text = (
         "🏠 <b>Главное меню</b>\n"
         f"{DIVIDER}\n"
-        "Выбери действие кнопками ниже. Команды тоже раШаркиют.\n\n"
+        "Выбери действие кнопками ниже. Команды тоже работают.\n\n"
         + hint(
             f"Норма участия — активность за 14 дней "
             f"(порог T: {rules.activity_t:g} или авто по медиане). "
@@ -199,10 +208,99 @@ async def on_warnlist(callback: CallbackQuery, session: AsyncSession) -> None:
     if not is_admin_id(callback.from_user.id):
         await _deny(callback)
         return
-    from bot.handlers.admin import build_warnlist_view
-
     text, markup = await build_warnlist_view(session)
     await _edit_or_answer(callback, text, markup)
+
+
+@router.callback_query(F.data == "nav:warnappeals")
+async def on_warnappeals(callback: CallbackQuery, session: AsyncSession) -> None:
+    if not is_admin_id(callback.from_user.id):
+        await _deny(callback)
+        return
+    text, markup = await build_warn_appeals_view(session)
+    await _edit_or_answer(callback, text, markup)
+
+
+@router.callback_query(F.data.startswith("warn:resolve:"))
+async def on_warn_appeal_resolve(
+    callback: CallbackQuery, session: AsyncSession
+) -> None:
+    if not is_admin_id(callback.from_user.id):
+        await _deny(callback)
+        return
+
+    parts = (callback.data or "").split(":")
+    if len(parts) != 4:
+        await callback.answer("Неверный формат", show_alert=True)
+        return
+    _, _, raw_id, decision = parts
+    try:
+        record_id = int(raw_id)
+    except ValueError:
+        await callback.answer("Неверный варн", show_alert=True)
+        return
+
+    record = await session.get(WarnRecord, record_id)
+    if record is None:
+        await callback.answer("Варн не найден", show_alert=True)
+        return
+    now = utcnow()
+    if record.revoked_at is not None or record.expires_at <= now:
+        await callback.answer("Варн уже неактивен", show_alert=True)
+        return
+    if record.appeal_status != APPEAL_PENDING:
+        await callback.answer("Апелляция уже рассмотрена", show_alert=True)
+        return
+
+    target = await session.get(User, record.user_id)
+    actor = await session.scalar(
+        select(User).where(User.tg_id == callback.from_user.id)
+    )
+    if target is None or actor is None:
+        await callback.answer("Не найдено", show_alert=True)
+        return
+
+    if decision == "accept":
+        try:
+            result = await revoke_warn(
+                session, target=target, actor=actor, warn_id=record.id
+            )
+        except ValueError as exc:
+            await callback.answer(str(exc)[:180], show_alert=True)
+            return
+        verdict = "✅ Апелляция одобрена: варн снят."
+        user_text = (
+            "✅ <b>Апелляция на варн одобрена</b>\n"
+            f"{DIVIDER}\n"
+            f"Варн <code>#{record.id}</code> снят. Спасибо за объяснение."
+        )
+        answer = f"Варн снят: {result.before}→{result.after}"
+    elif decision == "decline":
+        await decline_warn_appeal(session, record=record, actor=actor, now=now)
+        verdict = "❌ Апелляция отклонена: варн остаётся."
+        user_text = (
+            "❌ <b>Апелляция на варн отклонена</b>\n"
+            f"{DIVIDER}\n"
+            f"Варн <code>#{record.id}</code> остаётся в силе."
+        )
+        answer = "Апелляция отклонена"
+    else:
+        await callback.answer("Неизвестное решение", show_alert=True)
+        return
+
+    await session.commit()
+
+    bot = callback.message.bot if isinstance(callback.message, Message) else None
+    await send_message(bot, target.tg_id, user_text)
+
+    text, markup = await build_warn_appeals_view(session)
+    msg = callback.message
+    if isinstance(msg, Message):
+        try:
+            await msg.edit_text(verdict + "\n\n" + text, reply_markup=markup)
+        except TelegramBadRequest:
+            await msg.answer(verdict + "\n\n" + text, reply_markup=markup)
+    await callback.answer(answer)
 
 
 @router.callback_query(F.data == "nav:exclusions")

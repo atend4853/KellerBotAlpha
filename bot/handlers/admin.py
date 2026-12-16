@@ -17,6 +17,8 @@ from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
+)
+from aiogram.types import (
     User as TgUser,
 )
 from sqlalchemy import func, select
@@ -24,6 +26,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.config import is_admin_id, is_owner_id, settings
 from bot.database.models import Operation, User, WarnRecord, utcnow
+from bot.keyboards import (
+    cancel_keyboard,
+    settings_menu,
+    user_actions,
+)
 from bot.services.activity import (
     activity_threshold,
     recompute_active_score,
@@ -31,11 +38,12 @@ from bot.services.activity import (
 )
 from bot.services.audit import (
     AUDIT_DEFAULT_LIMIT,
-    OPERATION_KINDS,
     OPERATION_KIND_LABELS,
+    OPERATION_KINDS,
     count_operations,
     list_operations,
 )
+from bot.services.backup import MAX_BACKUP_BYTES, create_backup
 from bot.services.grants import grant_points, parse_amount
 from bot.services.lifecycle import (
     ADAPTATION_DAYS,
@@ -45,8 +53,8 @@ from bot.services.lifecycle import (
     WARNING_DAYS,
     activity_status_lines,
     collect_activity_overview,
-    freeze_user,
     forgive_user,
+    freeze_user,
     protection_reason,
     unfreeze_user,
 )
@@ -54,26 +62,31 @@ from bot.services.reports import (
     MAX_MESSAGE_LENGTH,
     build_activity_report,
 )
-from bot.services.rules import Rules, get_rules, reset_rules, update_rule, validate_rule_value
-from bot.services.backup import MAX_BACKUP_BYTES, create_backup
+from bot.services.rules import (
+    Rules,
+    get_rules,
+    reset_rules,
+    update_rule,
+    validate_rule_value,
+)
 from bot.services.timeutils import to_local
 from bot.services.users import delete_user, get_or_create_user, is_frozen_now
 from bot.services.warns import (
+    APPEAL_ACCEPTED,
+    APPEAL_DECLINED,
+    APPEAL_PENDING,
     WARN_LIFETIME,
     WARN_LIMIT,
     WarnResult,
     active_warn_map,
+    active_warn_records,
     add_warn,
     clear_warns,
     exclusion_candidates,
+    pending_warn_appeals,
     revoke_warn,
     set_warns,
     sync_warn_count,
-)
-from bot.keyboards import (
-    cancel_keyboard,
-    settings_menu,
-    user_actions,
 )
 from bot.ui import DIVIDER, bar, field, hint, num, ratio_indicator, user_label
 
@@ -641,16 +654,16 @@ async def build_status_card(
         field(
             "💬",
             "CP",
-            f"{num(target.cp_balance)} кошелёк · {num(target.cp_earned)} зараШаркино",
+            f"{num(target.cp_balance)} кошелёк · {num(target.cp_earned)} заработано",
         ),
         field(
             "🧪",
             "SP",
-            f"{num(target.sp_balance)} кошелёк · {num(target.sp_earned)} зараШаркино",
+            f"{num(target.sp_balance)} кошелёк · {num(target.sp_earned)} заработано",
         ),
         field(
             "📝",
-            "РаШарки",
+            "Работы",
             f"статей {target.articles_count}, отрывков {target.excerpts_count}",
         ),
         field("📈", "Активность 14д", f"{num(score)} / порог {num(activity_t)}"),
@@ -696,6 +709,23 @@ async def build_status_card(
     )
     if statuses:
         lines += ["", "<b>Метки</b>", *[f"• {item}" for item in statuses]]
+
+    records = await active_warn_records(session, target, now=now)
+    if records:
+        lines += ["", "<b>Активные варны</b>"]
+        for record in records:
+            reason = escape(" ".join((record.reason or "без причины").split()))
+            line = (
+                f"• <code>#{record.id}</code> · {reason} · "
+                f"до {to_local(record.expires_at, settings.timezone):%d.%m.%Y}"
+            )
+            if record.appeal_status == APPEAL_PENDING:
+                line += " · 📝 апелляция"
+            elif record.appeal_status == APPEAL_ACCEPTED:
+                line += " · ✅ апелляция одобрена"
+            elif record.appeal_status == APPEAL_DECLINED:
+                line += " · ❌ апелляция отклонена"
+            lines.append(line)
 
     lines += [
         "",
@@ -774,6 +804,7 @@ def _settings_text(rules: Rules) -> str:
             field("⏳", "Срок варна", f"{WARN_LIFETIME.days} дней"),
             "/warn @user [причина] · /unwarn @user · /setwarns @user N",
             "/clearwarns @user — снять все варны",
+            "/warnappeals — апелляции на варны: снять или отклонить",
             "",
             "<b>CP за общение</b>",
             field("⏱", "Кулдаун", f"{rules.cooldown_seconds} сек"),
@@ -876,16 +907,16 @@ async def cmd_grant(message: Message, session: AsyncSession) -> None:
         hint_text = (
             "Плюс учтён в CP-норме; дневные потолки не затронуты."
             if result.currency == "cp"
-            else "Плюс учтён в SP-норме; счётчики раШарки не меняются."
+            else "Плюс учтён в SP-норме; счётчики работ не меняются."
         )
     else:
-        hint_text = "Минус списан только с кошелька: «зараШаркино» и нормы не изменены."
+        hint_text = "Минус списан только с кошелька: «заработано» и нормы не изменены."
     await _done(
         message,
         f"{label} {action}: {num(abs(result.amount))}",
         user_label(target.full_name, target.username),
         field("💰", "Баланс", num(result.balance)),
-        field("📈", "ЗараШаркино", num(result.earned)),
+        field("📈", "Заработано", num(result.earned)),
         hint(hint_text),
     )
 
@@ -1032,7 +1063,7 @@ async def cmd_setpair(message: Message, session: AsyncSession) -> None:
 async def cmd_resetsettings(message: Message, session: AsyncSession) -> None:
     await reset_rules(session)
     await session.commit()
-    await _done(message, "Правила сброшены", hint("Теперь снова раШаркиют дефолты из .env."))
+    await _done(message, "Правила сброшены", hint("Теперь снова работают дефолты из .env."))
 
 
 async def _warn_actor(message: Message, session: AsyncSession) -> User | None:
@@ -1173,10 +1204,15 @@ async def build_warnlist_view(session: AsyncSession) -> tuple[str, InlineKeyboar
         await sync_warn_count(session, user, now=now)
     await session.commit()
     warned = [user for user in users if user.warn_count > 0]
+    appeals = await pending_warn_appeals(session, now=now)
+    appeal_counts: dict[int, int] = {}
+    for appeal in appeals:
+        appeal_counts[appeal.user.id] = appeal_counts.get(appeal.user.id, 0) + 1
 
     header = (
         f"⚠️ <b>Активные варны</b>\n{DIVIDER}\n"
-        f"Срок: {WARN_LIFETIME.days} дней · порог: больше {WARN_LIMIT}"
+        f"Срок: {WARN_LIFETIME.days} дней · порог: больше {WARN_LIMIT} · "
+        f"📝 апелляций: <b>{len(appeals)}</b>"
     )
     if not warned:
         return header + "\n\nВарнов нет.", InlineKeyboardMarkup(
@@ -1195,14 +1231,79 @@ async def build_warnlist_view(session: AsyncSession) -> tuple[str, InlineKeyboar
         )
         until = to_local(expires, settings.timezone).strftime("%d.%m %H:%M") if expires else "?"
         mark = " 🚨" if user.warn_count > WARN_LIMIT else ""
+        appeals_mark = (
+            f" · 📝 {appeal_counts[user.id]}"
+            if appeal_counts.get(user.id)
+            else ""
+        )
         lines.append(
-            f"• {user_label(user.full_name, user.username)} — <b>{user.warn_count}</b>{mark} · до {until}"
+            f"• {user_label(user.full_name, user.username)} — "
+            f"<b>{user.warn_count}</b>{mark}{appeals_mark} · до {until}"
         )
         rows.append(
             [InlineKeyboardButton(text=f"🔎 {user.full_name[:20]}", callback_data=f"usr:status:{user.tg_id}")]
         )
+    if appeals:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=f"📝 Апелляции ({len(appeals)})",
+                    callback_data="nav:warnappeals",
+                )
+            ]
+        )
     rows.append([InlineKeyboardButton(text="🏠 Меню", callback_data="nav:menu")])
     return header + "\n\n" + "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def build_warn_appeals_view(
+    session: AsyncSession,
+) -> tuple[str, InlineKeyboardMarkup | None]:
+    """Список апелляций на варны с кнопками решения."""
+    now = utcnow()
+    appeals = await pending_warn_appeals(session, now=now)
+    header = (
+        f"📝 <b>Апелляции на варны</b>\n{DIVIDER}\n"
+        f"На рассмотрении: <b>{len(appeals)}</b>"
+    )
+    if not appeals:
+        return header + "\n\nАктивных апелляций нет.", InlineKeyboardMarkup(
+            inline_keyboard=[[InlineKeyboardButton(text="🏠 Меню", callback_data="nav:menu")]]
+        )
+
+    lines: list[str] = []
+    rows: list[list[InlineKeyboardButton]] = []
+    for appeal in appeals[:12]:
+        record = appeal.record
+        user = appeal.user
+        reason = escape(" ".join((record.reason or "без причины").split()))
+        text = escape(" ".join((record.appeal_text or "без текста").split()))[:200]
+        lines.append(
+            f"• <b>#{record.id}</b> {user_label(user.full_name, user.username)} · "
+            f"варн до {to_local(record.expires_at, settings.timezone):%d.%m.%Y}\n"
+            f"   📝 Варн: {reason}\n"
+            f"   💬 Апелляция: {text}"
+        )
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=f"✅ Снять #{record.id}",
+                    callback_data=f"warn:resolve:{record.id}:accept",
+                ),
+                InlineKeyboardButton(
+                    text="❌ Отклонить",
+                    callback_data=f"warn:resolve:{record.id}:decline",
+                ),
+            ]
+        )
+    rows.append([InlineKeyboardButton(text="🏠 Меню", callback_data="nav:menu")])
+    return header + "\n\n" + "\n\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+@router.message(Command("warnappeals", "appeals"), IsAdmin())
+async def cmd_warnappeals(message: Message, session: AsyncSession) -> None:
+    text, markup = await build_warn_appeals_view(session)
+    await message.answer(text, reply_markup=markup)
 
 
 @router.message(Command("warnlist", "warns"), IsAdmin())

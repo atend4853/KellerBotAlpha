@@ -52,6 +52,14 @@ _USERS_NEW_COLUMNS = {
     "silence_ping_at": "DATETIME",
 }
 
+_WARN_RECORDS_NEW_COLUMNS = {
+    "appeal_text": "TEXT",
+    "appeal_requested_at": "DATETIME",
+    "appeal_resolved_at": "DATETIME",
+    "appeal_resolved_by_id": "INTEGER REFERENCES users(id) ON DELETE SET NULL",
+    "appeal_status": "VARCHAR(16)",
+}
+
 _LEGACY_TABLES = ("reviews", "works")
 
 _INDEXES = (
@@ -170,7 +178,7 @@ def _reset_expired_freezes(conn: Connection) -> None:
 
 
 def _backfill_first_work(conn: Connection) -> None:
-    """Существующих пользователей помечает как прошедших закон первой раШарки.
+    """Существующих пользователей помечает как прошедших закон первой работы.
 
     Новый закон действует только для новых входов: у старых ставится
     first_work_exempt_at, а если у человека уже >= 3 SP — закрываем.
@@ -298,6 +306,10 @@ def apply_migrations(conn: Connection) -> None:
         _backfill_first_work(conn)
 
     if "warn_records" in tables:
+        existing = {column["name"] for column in inspector.get_columns("warn_records")}
+        for name, ddl in _WARN_RECORDS_NEW_COLUMNS.items():
+            if name not in existing:
+                conn.execute(text(f"ALTER TABLE warn_records ADD COLUMN {name} {ddl}"))
         _backfill_warn_records(conn)
         _extend_active_warn_lifetime(conn)
 

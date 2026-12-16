@@ -157,7 +157,7 @@ async def update_rule(session: AsyncSession, key: str, raw: str) -> str:
 
 
 async def reset_rules(session: AsyncSession) -> None:
-    """Удаляет все переопределения — дальше снова раШаркиют дефолты."""
+    """Удаляет все переопределения — дальше снова работают дефолты."""
     for key in RULES_KEYS:
         setting = await session.get(BotSetting, key)
         if setting is not None:
